@@ -63,9 +63,19 @@ function getClientPromise(): Promise<MongoClient> {
   return globalForMongo.__wallaryMongoClientPromise;
 }
 
+function getDbNameFromUri(): string {
+  if (process.env.MONGODB_DB) return process.env.MONGODB_DB;
+  const rawUri = process.env.MONGODB_URI;
+  if (rawUri) {
+    const pathname = new URL(rawUri).pathname.replace(/^\/+/, '');
+    if (pathname) return pathname;
+  }
+  throw new Error('Database name must be specified in MONGODB_URI or MONGODB_DB.');
+}
+
 export async function getDb(): Promise<Db> {
   const client = await getClientPromise();
-  const db = client.db(process.env.MONGODB_DB || 'wallary');
+  const db = client.db(getDbNameFromUri());
 
   if (!globalForMongo.__wallaryIndexesEnsured) {
     await db.collection('users').createIndex({ email: 1 }, { unique: true });
