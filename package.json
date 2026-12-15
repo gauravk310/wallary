@@ -17,7 +17,8 @@
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sweetalert2": "^11.26.27"
   },
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.9",

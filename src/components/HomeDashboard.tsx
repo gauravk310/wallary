@@ -1,30 +1,23 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Swal from 'sweetalert2';
 import {
   ArrowUpDown,
-  Code2,
-  Columns2,
+  CheckCircle2,
   CreditCard,
-  Download,
-  FileArchive,
-  FileCode2,
+  ExternalLink,
+  File as FileIcon,
+  FileImage,
   FileSpreadsheet,
   FileText,
-  Folder,
-  FolderPlus,
+  HardDrive,
   HelpCircle,
   Home,
-  Info,
-  LayoutGrid,
-  List,
+  Loader2,
   LogOut,
-  MoreHorizontal,
-  MoreVertical,
-  Play,
   Plus,
-  Rows3,
   Search,
   Settings,
   SlidersHorizontal,
@@ -33,38 +26,22 @@ import {
   X,
 } from 'lucide-react';
 import type { SessionUser } from '@/lib/auth';
+import type { UserFileDTO } from '@/lib/files';
 
 interface HomeDashboardProps {
   user: SessionUser;
 }
 
-type NavKey = 'home' | 'subscription' | 'settings' | 'help';
+type NavKey = 'home' | 'google-drive' | 'subscription' | 'settings' | 'help';
+type SortField = 'fileName' | 'category' | 'subCategory' | 'uploadedAt' | 'owner';
 
-type QuickActionKey = 'create' | 'upload' | 'folder';
-type FilterTab = 'Recents' | 'Starred' | 'Important' | 'Oldest';
-type SortField = 'name' | 'modified' | 'size' | 'owner';
-
-interface FileRow {
-  id: string;
-  name: string;
-  modified: string;
-  size: string;
-  owner: string;
-  ownerColor: string;
-  badgeTone: 'purple' | 'green' | 'blue' | 'amber';
-  kind: 'pdf' | 'doc' | 'image' | 'code';
-  starred?: boolean;
-  important?: boolean;
+interface GoogleDriveStatus {
+  configured: boolean;
+  connected: boolean;
+  email?: string;
+  name?: string;
+  folderId?: string;
 }
-
-const INITIAL_FILES: FileRow[] = [];
-
-const SUGGESTED_FILES = [
-  { id: 's1', name: 'document.docx', icon: 'doc' as const },
-  { id: 's2', name: 'video_player_installer_set...', icon: 'video' as const },
-  { id: 's3', name: 'cheat_codez.txt', icon: 'archive' as const },
-  { id: 's4', name: 'REACT COMPONENT.tsx', icon: 'code' as const },
-];
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -73,46 +50,127 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-function renderSuggestedIcon(kind: 'doc' | 'video' | 'archive' | 'code') {
-  switch (kind) {
-    case 'doc':
-      return <FileText size={32} strokeWidth={1.8} />;
-    case 'video':
-      return <Play size={32} fill="currentColor" strokeWidth={1.5} />;
-    case 'archive':
-      return <FileArchive size={32} strokeWidth={1.8} />;
-    case 'code':
-      return <FileCode2 size={32} strokeWidth={1.8} />;
-  }
+function formatUploadedAt(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
-function renderFileKindIcon(kind: FileRow['kind']) {
-  switch (kind) {
-    case 'pdf':
-      return <Folder size={16} />;
-    case 'doc':
-      return <FileSpreadsheet size={16} />;
-    case 'image':
-      return <Folder size={16} />;
-    case 'code':
-      return <Code2 size={16} />;
+function renderMimeIcon(mimeType: string) {
+  if (mimeType.startsWith('image/')) return <FileImage size={16} />;
+  if (mimeType.includes('spreadsheet') || mimeType.includes('excel') || mimeType.includes('csv')) {
+    return <FileSpreadsheet size={16} />;
   }
+  if (mimeType.includes('pdf') || mimeType.includes('text') || mimeType.includes('word')) {
+    return <FileText size={16} />;
+  }
+  return <FileIcon size={16} />;
+}
+
+function getPreviewFileName(desired: string, selectedFile: File | null): string {
+  const cleanDesired = desired.trim().replace(/[\\/]+/g, '-');
+  if (!selectedFile) return cleanDesired || 'file';
+  if (!cleanDesired) return selectedFile.name;
+  if (/\.[a-zA-Z0-9]{1,10}$/.test(cleanDesired)) return cleanDesired;
+  const extMatch = selectedFile.name.match(/(\.[a-zA-Z0-9]{1,10})$/);
+  return extMatch ? `${cleanDesired}${extMatch[1]}` : cleanDesired;
 }
 
 export default function HomeDashboard({ user }: HomeDashboardProps) {
   const router = useRouter();
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const modalFileInputRef = useRef<HTMLInputElement>(null);
 
   const [activeNav, setActiveNav] = useState<NavKey>('home');
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [topQuery, setTopQuery] = useState('');
   const [showPromo, setShowPromo] = useState(true);
-  const [activeAction, setActiveAction] = useState<QuickActionKey>('create');
-  const [activeFilter, setActiveFilter] = useState<FilterTab>('Recents');
-  const [viewMode, setViewMode] = useState<'grid' | 'list' | 'columns' | 'compact'>('grid');
-  const [files, setFiles] = useState<FileRow[]>(INITIAL_FILES);
-  const [sortField, setSortField] = useState<SortField>('name');
-  const [sortAsc, setSortAsc] = useState(true);
+
+  const [files, setFiles] = useState<UserFileDTO[]>([]);
+  const [filesLoading, setFilesLoading] = useState(true);
+  const [sortField, setSortField] = useState<SortField>('uploadedAt');
+  const [sortAsc, setSortAsc] = useState(false);
+
+  const [driveStatus, setDriveStatus] = useState<GoogleDriveStatus>({
+    configured: true,
+    connected: false,
+  });
+  const [driveLoading, setDriveLoading] = useState(true);
+  const [driveNotice, setDriveNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Add File Modal State
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [fileNameInput, setFileNameInput] = useState('');
+  const [categoryInput, setCategoryInput] = useState('');
+  const [subCategoryInput, setSubCategoryInput] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const navParam = params.get('nav');
+    const driveParam = params.get('drive');
+    const driveError = params.get('drive_error');
+
+    if (navParam === 'google-drive') {
+      setActiveNav('google-drive');
+    }
+    if (driveParam === 'connected') {
+      setDriveNotice({
+        type: 'success',
+        text: 'Google Drive connected! Uploaded files will now be saved to your Drive.',
+      });
+    } else if (driveError) {
+      const errorText =
+        driveError === 'not_configured'
+          ? 'Google Drive OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env.'
+          : `Could not connect Google Drive: ${driveError}`;
+      setDriveNotice({ type: 'error', text: errorText });
+    }
+
+    if (navParam || driveParam || driveError) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    fetch('/api/google-drive/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setDriveStatus(data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setDriveLoading(false);
+      });
+
+    fetch('/api/files')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.files) {
+          setFiles(data.files);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setFilesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const userInitials = useMemo(() => getInitials(user.name), [user.name]);
 
@@ -121,8 +179,20 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     label: string;
     icon: React.ReactNode;
     badge?: number;
+    dot?: boolean;
   }[] = [
-    { key: 'home', label: 'Home', icon: <Home size={18} className="w-nav-icon" />, badge: 10 },
+    {
+      key: 'home',
+      label: 'Home',
+      icon: <Home size={18} className="w-nav-icon" />,
+      badge: files.length,
+    },
+    {
+      key: 'google-drive',
+      label: 'Google Drive',
+      icon: <HardDrive size={18} className="w-nav-icon" />,
+      dot: driveStatus.connected,
+    },
     {
       key: 'subscription',
       label: 'Subscription',
@@ -140,33 +210,29 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     const q = sidebarQuery.trim().toLowerCase();
     if (!q) return navItems;
     return navItems.filter((item) => item.label.toLowerCase().includes(q));
-  }, [sidebarQuery]);
+  }, [sidebarQuery, files.length, driveStatus.connected]);
 
   const visibleFiles = useMemo(() => {
     const q = topQuery.trim().toLowerCase();
-    let list = files.filter((f) => {
-      if (activeFilter === 'Starred' && !f.starred) return false;
-      if (activeFilter === 'Important' && !f.important) return false;
+    const list = files.filter((f) => {
       if (!q) return true;
       return (
-        f.name.toLowerCase().includes(q) || f.owner.toLowerCase().includes(q)
+        f.fileName.toLowerCase().includes(q) ||
+        f.category.toLowerCase().includes(q) ||
+        f.subCategory.toLowerCase().includes(q) ||
+        f.owner.toLowerCase().includes(q) ||
+        f.drivePath.toLowerCase().includes(q)
       );
     });
 
-    if (activeFilter === 'Oldest') {
-      list = [...list].reverse();
-    }
-
-    list = [...list].sort((a, b) => {
-      const av = a[sortField].toLowerCase();
-      const bv = b[sortField].toLowerCase();
+    return [...list].sort((a, b) => {
+      const av = String(a[sortField] ?? '').toLowerCase();
+      const bv = String(b[sortField] ?? '').toLowerCase();
       if (av < bv) return sortAsc ? -1 : 1;
       if (av > bv) return sortAsc ? 1 : -1;
       return 0;
     });
-
-    return list;
-  }, [files, activeFilter, topQuery, sortField, sortAsc]);
+  }, [files, topQuery, sortField, sortAsc]);
 
   function handleSort(field: SortField) {
     if (sortField === field) {
@@ -177,51 +243,145 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     }
   }
 
-  function handleDeleteFile(id: string) {
-    setFiles((prev) => prev.filter((item) => item.id !== id));
+  function openAddModal() {
+    setFileNameInput('');
+    setCategoryInput('');
+    setSubCategoryInput('');
+    setSelectedFile(null);
+    setModalError(null);
+    setIsAddModalOpen(true);
   }
 
-  function handleQuickAction(key: QuickActionKey) {
-    setActiveAction(key);
-    if (key === 'upload') {
-      fileInputRef.current?.click();
+  function closeAddModal() {
+    if (isUploading) return;
+    setIsAddModalOpen(false);
+    setModalError(null);
+  }
+
+  async function handleAddFileSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setModalError(null);
+
+    if (!driveStatus.connected) {
+      setModalError('Please connect your Google Drive on the Google Drive tab first.');
       return;
     }
-    if (key === 'folder') {
-      const nextNum = files.length + 1;
-      setFiles((prev) => [
-        {
-          id: `${Date.now()}`,
-          name: `New Folder ${nextNum}`,
-          modified: '2025/18/16',
-          size: '2025/18/16',
-          owner: user.name,
-          ownerColor: '#4f46e5',
-          badgeTone: 'purple',
-          kind: 'pdf',
-        },
-        ...prev,
-      ]);
+    if (!fileNameInput.trim()) {
+      setModalError('Please enter a file name.');
+      return;
+    }
+    if (!categoryInput.trim()) {
+      setModalError('Please enter a category.');
+      return;
+    }
+    if (!subCategoryInput.trim()) {
+      setModalError('Please enter a sub-category.');
+      return;
+    }
+    if (!selectedFile) {
+      setModalError('Please choose a file to upload.');
+      return;
+    }
+
+    setIsUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('fileName', fileNameInput.trim());
+      formData.append('category', categoryInput.trim());
+      formData.append('subCategory', subCategoryInput.trim());
+      formData.append('file', selectedFile);
+
+      const res = await fetch('/api/google-drive/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to upload file to Google Drive.');
+      }
+
+      const savedFile: UserFileDTO = data.file;
+      setFiles((prev) => [savedFile, ...prev]);
+      setIsAddModalOpen(false);
+      setDriveNotice({
+        type: 'success',
+        text: `Saved "${savedFile.fileName}" to ${savedFile.drivePath}`,
+      });
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setIsUploading(false);
     }
   }
 
-  function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const selected = e.target.files?.[0];
-    if (!selected) return;
-    setFiles((prev) => [
-      {
-        id: `${Date.now()}`,
-        name: selected.name,
-        modified: '2025/18/16',
-        size: `${Math.max(1, Math.round(selected.size / 1024))} KB`,
-        owner: user.name,
-        ownerColor: '#4f46e5',
-        badgeTone: 'blue',
-        kind: 'doc',
-      },
-      ...prev,
-    ]);
-    e.target.value = '';
+  async function handleDeleteFile(file: UserFileDTO) {
+    const result = await Swal.fire({
+      title: 'Delete file?',
+      text: `"${file.fileName}" will be permanently deleted from your Google Drive (${file.drivePath}).`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: 'Yes, delete it',
+      cancelButtonText: 'Cancel',
+      reverseButtons: true,
+    });
+
+    if (!result.isConfirmed) return;
+
+    setDeletingId(file.id);
+    setDriveNotice(null);
+    try {
+      const res = await fetch(`/api/files/${encodeURIComponent(file.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete file.');
+      }
+
+      setFiles((prev) => prev.filter((item) => item.id !== file.id));
+      await Swal.fire({
+        title: 'Deleted!',
+        text: `"${file.fileName}" was deleted from your Google Drive.`,
+        icon: 'success',
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete file.';
+      await Swal.fire({
+        title: 'Delete failed',
+        text: msg,
+        icon: 'error',
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  function handleConnectDrive() {
+    window.location.href = '/api/google-drive/connect';
+  }
+
+  async function handleDisconnectDrive() {
+    setDriveLoading(true);
+    setDriveNotice(null);
+    try {
+      const res = await fetch('/api/google-drive/disconnect', { method: 'POST' });
+      if (!res.ok) {
+        throw new Error('Failed to disconnect Google Drive.');
+      }
+      setDriveStatus((prev) => ({ ...prev, connected: false, email: undefined, name: undefined }));
+      setDriveNotice({ type: 'success', text: 'Google Drive disconnected.' });
+    } catch (err) {
+      setDriveNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to disconnect Google Drive.',
+      });
+    } finally {
+      setDriveLoading(false);
+    }
   }
 
   async function handleLogout() {
@@ -229,6 +389,13 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     router.push('/login');
     router.refresh();
   }
+
+  const previewPath = [
+    'Wallary',
+    categoryInput.trim() || 'Category',
+    subCategoryInput.trim() || 'Sub-Category',
+    getPreviewFileName(fileNameInput, selectedFile),
+  ].join(' / ');
 
   return (
     <div className="w-app">
@@ -265,6 +432,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
               {typeof item.badge === 'number' && (
                 <span className="w-nav-badge">{item.badge}</span>
               )}
+              {item.dot && <span className="w-nav-dot" title="Connected" />}
             </button>
           ))}
         </nav>
@@ -335,10 +503,10 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
             <Search size={15} className="w-top-search-icon" />
             <input
               type="text"
-              placeholder="Search files and folders..."
+              placeholder="Search files, categories, or owners..."
               value={topQuery}
               onChange={(e) => setTopQuery(e.target.value)}
-              aria-label="Search files and folders"
+              aria-label="Search files"
             />
             <button
               type="button"
@@ -357,189 +525,169 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
           </div>
         </header>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          hidden
-          onChange={handleFileSelected}
-        />
-
         {/* Workspace Body */}
         <main className="w-content">
-          {/* Quick Action Cards */}
-          <section className="w-actions-row" aria-label="Quick actions">
-            <button
-              type="button"
-              className={`w-action-card ${activeAction === 'create' ? 'active' : ''}`}
-              onClick={() => handleQuickAction('create')}
-            >
-              <Plus size={20} className="w-action-icon" />
-              <span className="w-action-label">Create</span>
-            </button>
-
-            <button
-              type="button"
-              className={`w-action-card ${activeAction === 'upload' ? 'active' : ''}`}
-              onClick={() => handleQuickAction('upload')}
-            >
-              <Upload size={20} className="w-action-icon" />
-              <span className="w-action-label">Upload</span>
-            </button>
-
-            <button
-              type="button"
-              className={`w-action-card ${activeAction === 'folder' ? 'active' : ''}`}
-              onClick={() => handleQuickAction('folder')}
-            >
-              <FolderPlus size={20} className="w-action-icon" />
-              <span className="w-action-label">New Folder</span>
-            </button>
-          </section>
-
-          {/* Suggested Files */}
-          <section aria-label="Suggested Files">
-            <div className="w-section-title-row">
-              <span className="w-section-subtitle">Suggested Files</span>
-              <Info size={14} color="#94a3b8" />
+          {driveNotice && (
+            <div className={`w-drive-banner ${driveNotice.type}`}>
+              <span>{driveNotice.text}</span>
+              <div className="w-drive-banner-actions">
+                {driveNotice.type === 'error' && !driveStatus.connected && driveStatus.configured && (
+                  <button
+                    type="button"
+                    className="w-drive-banner-link"
+                    onClick={() => setActiveNav('google-drive')}
+                  >
+                    Connect Drive
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="w-promo-close"
+                  onClick={() => setDriveNotice(null)}
+                  aria-label="Dismiss notice"
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
+          )}
 
-            <div className="w-suggested-grid">
-              {SUGGESTED_FILES.map((item) => (
-                <div key={item.id} className="w-suggested-card">
-                  <div className="w-suggested-preview">
-                    {renderSuggestedIcon(item.icon)}
+          {activeNav === 'google-drive' ? (
+            <section className="w-drive-panel" aria-label="Google Drive Connection">
+              <div className="w-drive-card">
+                <div className="w-drive-card-head">
+                  <div className="w-drive-icon-wrap">
+                    <HardDrive size={26} />
                   </div>
-                  <div className="w-suggested-footer">
-                    <span className="w-suggested-name">{item.name}</span>
-                    <button
-                      type="button"
-                      className="w-dots-btn"
-                      aria-label={`Options for ${item.name}`}
-                    >
-                      <MoreHorizontal size={15} />
-                    </button>
+                  <div>
+                    <h1 className="w-drive-title">Google Drive</h1>
+                    <p className="w-drive-subtitle">
+                      Connect your Google Drive account so every file you add in Wallary is
+                      automatically organized under{' '}
+                      <strong>Wallary / Category / Sub-Category / File</strong>.
+                    </p>
                   </div>
                 </div>
-              ))}
-            </div>
-          </section>
 
-          {/* All Files */}
-          <section aria-label="All Files">
-            <div className="w-all-header">
-              <h1 className="w-all-title">
-                <span>All Files</span>
-                <Settings size={18} className="w-all-title-icon" />
-              </h1>
-              <span className="w-all-privacy">
-                Only you have access to these files.
-              </span>
-            </div>
-
-            <div className="w-toolbar">
-              <div className="w-filter-pills" role="tablist" aria-label="File filters">
-                {(['Recents', 'Starred', 'Important', 'Oldest'] as FilterTab[]).map(
-                  (tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeFilter === tab}
-                      className={`w-pill ${activeFilter === tab ? 'active' : ''}`}
-                      onClick={() => setActiveFilter(tab)}
-                    >
-                      {tab}
-                    </button>
-                  )
-                )}
-              </div>
-
-              <div className="w-view-toggles">
-                <button
-                  type="button"
-                  className={`w-view-btn ${viewMode === 'grid' ? 'active' : ''}`}
-                  onClick={() => setViewMode('grid')}
-                  aria-label="Table view"
-                >
-                  <LayoutGrid size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`w-view-btn ${viewMode === 'list' ? 'active' : ''}`}
-                  onClick={() => setViewMode('list')}
-                  aria-label="List view"
-                >
-                  <List size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`w-view-btn ${viewMode === 'columns' ? 'active' : ''}`}
-                  onClick={() => setViewMode('columns')}
-                  aria-label="Columns view"
-                >
-                  <Columns2 size={15} />
-                </button>
-                <button
-                  type="button"
-                  className={`w-view-btn ${viewMode === 'compact' ? 'active' : ''}`}
-                  onClick={() => setViewMode('compact')}
-                  aria-label="Compact view"
-                >
-                  <Rows3 size={15} />
-                </button>
-              </div>
-            </div>
-
-            {viewMode === 'columns' ? (
-              visibleFiles.length === 0 ? (
-                <div className="w-empty">No files yet.</div>
-              ) : (
-              <div className="w-files-grid">
-                {visibleFiles.map((file) => (
-                  <div key={file.id} className="w-grid-card">
-                    <div className="w-file-cell">
-                      <span className={`w-file-badge ${file.badgeTone}`}>
-                        {renderFileKindIcon(file.kind)}
+                {driveLoading ? (
+                  <div className="w-drive-status-row">
+                    <Loader2 size={16} className="w-spin" />
+                    <span>Checking Google Drive connection...</span>
+                  </div>
+                ) : !driveStatus.configured ? (
+                  <div className="w-drive-alert">
+                    Google Drive OAuth is not configured on the server yet. Add{' '}
+                    <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> to your{' '}
+                    <code>.env</code> file and restart the dev server.
+                  </div>
+                ) : driveStatus.connected ? (
+                  <div className="w-drive-connected-box">
+                    <div className="w-drive-connected-info">
+                      <span className="w-drive-badge-ok">
+                        <CheckCircle2 size={14} /> Connected
                       </span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {file.name}
-                      </span>
+                      <div className="w-drive-account">
+                        <strong>{driveStatus.name || 'Google Account'}</strong>
+                        <span>{driveStatus.email}</span>
+                      </div>
                     </div>
-                    <div className="w-owner-cell" style={{ justifyContent: 'space-between' }}>
-                      <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                        {file.owner}
-                      </span>
+
+                    <div className="w-drive-actions">
                       <button
                         type="button"
-                        className="w-row-action-btn danger"
-                        onClick={() => handleDeleteFile(file.id)}
-                        aria-label={`Delete ${file.name}`}
+                        className="w-drive-primary-btn"
+                        onClick={() => {
+                          setActiveNav('home');
+                          openAddModal();
+                        }}
                       >
-                        <Trash2 size={15} />
+                        <Plus size={16} /> Add File
+                      </button>
+                      <button
+                        type="button"
+                        className="w-drive-secondary-btn"
+                        onClick={handleDisconnectDrive}
+                      >
+                        Disconnect
                       </button>
                     </div>
                   </div>
-                ))}
+                ) : (
+                  <div className="w-drive-actions">
+                    <button
+                      type="button"
+                      className="w-drive-primary-btn"
+                      onClick={handleConnectDrive}
+                    >
+                      <HardDrive size={16} /> Connect Google Drive
+                    </button>
+                    <button
+                      type="button"
+                      className="w-drive-secondary-btn"
+                      onClick={() => setActiveNav('home')}
+                    >
+                      Back to Home
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : (
+            <section aria-label="My Files">
+              <div className="w-home-header">
+                <div>
+                  <h1 className="w-all-title">
+                    <span>My Files</span>
+                  </h1>
+                  <p className="w-home-subtitle">
+                    {driveStatus.connected
+                      ? `Connected to ${driveStatus.email} • Saved under Wallary / Category / Sub-Category`
+                      : 'Connect your Google Drive on the Drive tab to start uploading organized files.'}
+                  </p>
                 </div>
-              )
-            ) : (
+
+                <div className="w-home-header-actions">
+                  {!driveLoading && !driveStatus.connected && (
+                    <button
+                      type="button"
+                      className="w-drive-secondary-btn"
+                      onClick={() => setActiveNav('google-drive')}
+                    >
+                      <HardDrive size={16} /> Connect Google Drive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="w-add-file-btn"
+                    onClick={openAddModal}
+                  >
+                    <Plus size={17} /> Add File
+                  </button>
+                </div>
+              </div>
+
               <div className="w-table-wrap">
                 <table className="w-table">
                   <thead>
                     <tr>
-                      <th onClick={() => handleSort('name')}>
+                      <th onClick={() => handleSort('fileName')}>
                         <span className="w-th-inner">
                           File Name <ArrowUpDown size={13} />
                         </span>
                       </th>
-                      <th onClick={() => handleSort('modified')}>
+                      <th onClick={() => handleSort('category')}>
                         <span className="w-th-inner">
-                          Modified <ArrowUpDown size={13} />
+                          Category <ArrowUpDown size={13} />
                         </span>
                       </th>
-                      <th onClick={() => handleSort('size')}>
+                      <th onClick={() => handleSort('subCategory')}>
                         <span className="w-th-inner">
-                          File Size <ArrowUpDown size={13} />
+                          Sub-Category <ArrowUpDown size={13} />
+                        </span>
+                      </th>
+                      <th onClick={() => handleSort('uploadedAt')}>
+                        <span className="w-th-inner">
+                          Uploaded At <ArrowUpDown size={13} />
                         </span>
                       </th>
                       <th onClick={() => handleSort('owner')}>
@@ -547,71 +695,254 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                           Owner <ArrowUpDown size={13} />
                         </span>
                       </th>
-                      <th aria-label="Actions" />
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleFiles.map((file) => (
-                      <tr key={file.id}>
-                        <td>
-                          <div className="w-file-cell">
-                            <span className={`w-file-badge ${file.badgeTone}`}>
-                              {renderFileKindIcon(file.kind)}
-                            </span>
-                            <span>{file.name}</span>
-                          </div>
-                        </td>
-                        <td>{file.modified}</td>
-                        <td>{file.size}</td>
-                        <td>
-                          <div className="w-owner-cell">
-                            <span
-                              className="w-owner-avatar"
-                              style={{ background: file.ownerColor }}
-                            >
-                              {getInitials(file.owner)}
-                            </span>
-                            <span>{file.owner}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="w-row-actions">
-                            <button
-                              type="button"
-                              className="w-row-action-btn danger"
-                              onClick={() => handleDeleteFile(file.id)}
-                              title="Delete"
-                              aria-label={`Delete ${file.name}`}
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                            <button
-                              type="button"
-                              className="w-row-action-btn"
-                              title="Download"
-                              aria-label={`Download ${file.name}`}
-                            >
-                              <Download size={16} />
-                            </button>
-                            <button
-                              type="button"
-                              className="w-row-action-btn"
-                              title="More"
-                              aria-label={`More actions for ${file.name}`}
-                            >
-                              <MoreVertical size={16} />
-                            </button>
-                          </div>
+                    {filesLoading ? (
+                      <tr>
+                        <td colSpan={6} className="w-table-empty">
+                          <span className="w-table-loading">
+                            <Loader2 size={16} className="w-spin" /> Loading files...
+                          </span>
                         </td>
                       </tr>
-                    ))}
+                    ) : visibleFiles.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="w-table-empty">
+                          No files added yet. Click <strong>Add File</strong> to upload your first
+                          document to Google Drive.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleFiles.map((file) => (
+                        <tr key={file.id}>
+                          <td>
+                            <div className="w-file-cell">
+                              <span className="w-file-badge green">
+                                {renderMimeIcon(file.mimeType)}
+                              </span>
+                              <div className="w-file-name-stack">
+                                <span className="w-file-name-text">{file.fileName}</span>
+                                <span className="w-file-path-text">{file.drivePath}</span>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <span className="w-cat-pill">{file.category}</span>
+                          </td>
+                          <td>
+                            <span className="w-subcat-pill">{file.subCategory}</span>
+                          </td>
+                          <td>{formatUploadedAt(file.uploadedAt)}</td>
+                          <td>
+                            <div className="w-owner-cell">
+                              <span
+                                className="w-owner-avatar"
+                                style={{ background: '#16a34a' }}
+                              >
+                                {getInitials(file.owner)}
+                              </span>
+                              <span>{file.owner}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="w-row-actions">
+                              <button
+                                type="button"
+                                className="w-action-pill open"
+                                onClick={() =>
+                                  window.open(file.driveUrl, '_blank', 'noopener,noreferrer')
+                                }
+                                title="Open in Google Drive"
+                              >
+                                <ExternalLink size={14} />
+                                <span>Open</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="w-action-pill delete"
+                                onClick={() => handleDeleteFile(file)}
+                                disabled={deletingId === file.id}
+                                title="Delete from Google Drive"
+                              >
+                                {deletingId === file.id ? (
+                                  <Loader2 size={14} className="w-spin" />
+                                ) : (
+                                  <Trash2 size={14} />
+                                )}
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
-            )}
-          </section>
+            </section>
+          )}
         </main>
       </div>
+
+      {/* Add File Modal */}
+      {isAddModalOpen && (
+        <div
+          className="w-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-file-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeAddModal();
+          }}
+        >
+          <div className="w-modal">
+            <div className="w-modal-head">
+              <div>
+                <h2 id="add-file-modal-title" className="w-modal-title">
+                  Add File to Google Drive
+                </h2>
+                <p className="w-modal-subtitle">
+                  Your file will be saved in a structured folder inside your Drive.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="w-modal-close"
+                onClick={closeAddModal}
+                disabled={isUploading}
+                aria-label="Close modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {!driveStatus.connected && (
+              <div className="w-modal-alert">
+                <span>Google Drive is not connected yet.</span>
+                <button
+                  type="button"
+                  className="w-drive-banner-link"
+                  onClick={() => {
+                    closeAddModal();
+                    setActiveNav('google-drive');
+                  }}
+                >
+                  Connect now
+                </button>
+              </div>
+            )}
+
+            {modalError && <div className="w-modal-error">{modalError}</div>}
+
+            <form className="w-modal-form" onSubmit={handleAddFileSubmit}>
+              <div className="w-field">
+                <label htmlFor="w-file-name">File Name</label>
+                <input
+                  id="w-file-name"
+                  type="text"
+                  placeholder="e.g. pancard"
+                  value={fileNameInput}
+                  onChange={(e) => setFileNameInput(e.target.value)}
+                  disabled={isUploading}
+                  required
+                />
+              </div>
+
+              <div className="w-field-row">
+                <div className="w-field">
+                  <label htmlFor="w-category">Category</label>
+                  <input
+                    id="w-category"
+                    type="text"
+                    placeholder="e.g. Personal"
+                    value={categoryInput}
+                    onChange={(e) => setCategoryInput(e.target.value)}
+                    disabled={isUploading}
+                    required
+                  />
+                </div>
+
+                <div className="w-field">
+                  <label htmlFor="w-subcategory">Sub-Category</label>
+                  <input
+                    id="w-subcategory"
+                    type="text"
+                    placeholder="e.g. Doc"
+                    value={subCategoryInput}
+                    onChange={(e) => setSubCategoryInput(e.target.value)}
+                    disabled={isUploading}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="w-field">
+                <label>File Upload</label>
+                <input
+                  ref={modalFileInputRef}
+                  type="file"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    setSelectedFile(f);
+                  }}
+                />
+                <button
+                  type="button"
+                  className={`w-upload-dropzone ${selectedFile ? 'has-file' : ''}`}
+                  onClick={() => modalFileInputRef.current?.click()}
+                  disabled={isUploading}
+                >
+                  <Upload size={20} />
+                  {selectedFile ? (
+                    <span className="w-upload-selected">
+                      <strong>{selectedFile.name}</strong>
+                      <span>{Math.max(1, Math.round(selectedFile.size / 1024))} KB</span>
+                    </span>
+                  ) : (
+                    <span className="w-upload-placeholder">
+                      Click to choose a file (image, PDF, document...)
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <div className="w-path-preview">
+                <span className="w-path-preview-label">Drive Path:</span>
+                <code>{previewPath}</code>
+              </div>
+
+              <div className="w-modal-actions">
+                <button
+                  type="button"
+                  className="w-drive-secondary-btn"
+                  onClick={closeAddModal}
+                  disabled={isUploading}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="w-add-file-btn"
+                  disabled={isUploading || !driveStatus.connected}
+                >
+                  {isUploading ? (
+                    <>
+                      <Loader2 size={16} className="w-spin" /> Saving to Drive...
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={16} /> Save to Drive
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
