@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
@@ -9,7 +10,9 @@ import makeWASocket, {
   useMultiFileAuthState,
   type WASocket,
 } from '@whiskeysockets/baileys';
-import { extractText, normalizeJid, shouldReplyHi } from './botFilter';
+import { extractText, normalizeJid, shouldHandleSelfChatMessage } from './botFilter';
+import { listUserFiles } from '../files';
+import { formatDocumentReply, matchDocumentQuery } from './docMatcher';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'qr' | 'connected';
 
@@ -46,9 +49,43 @@ interface UserSession {
 const SESSIONS_ROOT = path.join(process.cwd(), 'data', 'wa-sessions');
 const MAX_LOGS = 50;
 const MAX_BOT_SENT_IDS = 500;
+const RECENT_REPLY_TTL_MS = 60_000;
+
+const globalForWaGuards = globalThis as typeof globalThis & {
+  __wallaryGlobalBotSentIds?: Set<string>;
+  __wallaryRecentBotReplies?: Map<string, number>;
+};
+
+const globalBotSentIds =
+  globalForWaGuards.__wallaryGlobalBotSentIds ??
+  (globalForWaGuards.__wallaryGlobalBotSentIds = new Set<string>());
+
+const recentBotReplies =
+  globalForWaGuards.__wallaryRecentBotReplies ??
+  (globalForWaGuards.__wallaryRecentBotReplies = new Map<string, number>());
 
 class WhatsAppManager {
   private sessions = new Map<string, UserSession>();
+
+  constructor() {
+    this.restoreSavedSessions();
+  }
+
+  private restoreSavedSessions(): void {
+    try {
+      if (!fs.existsSync(SESSIONS_ROOT)) return;
+      const entries = fs.readdirSync(SESSIONS_ROOT, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const credsPath = path.join(SESSIONS_ROOT, entry.name, 'creds.json');
+        if (fs.existsSync(credsPath)) {
+          void this.connect(entry.name);
+        }
+      }
+    } catch {
+      // Ignore startup session restore errors
+    }
+  }
 
   private getOrCreateSession(userId: string): UserSession {
     let session = this.sessions.get(userId);
@@ -120,10 +157,34 @@ class WhatsAppManager {
   private trackBotSentId(session: UserSession, id?: string | null): void {
     if (!id) return;
     session.botSentIds.add(id);
+    globalBotSentIds.add(id);
     if (session.botSentIds.size > MAX_BOT_SENT_IDS) {
       const oldest = session.botSentIds.values().next().value;
       if (oldest) session.botSentIds.delete(oldest);
     }
+    if (globalBotSentIds.size > MAX_BOT_SENT_IDS * 2) {
+      const oldest = globalBotSentIds.values().next().value;
+      if (oldest) globalBotSentIds.delete(oldest);
+    }
+  }
+
+  private trackBotReplyText(replyText: string): void {
+    const key = replyText.trim();
+    const now = Date.now();
+    for (const [k, exp] of recentBotReplies.entries()) {
+      if (exp <= now) recentBotReplies.delete(k);
+    }
+    recentBotReplies.set(key, now + RECENT_REPLY_TTL_MS);
+  }
+
+  private isRecentBotReply(text: string): boolean {
+    const exp = recentBotReplies.get(text.trim());
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      recentBotReplies.delete(text.trim());
+      return false;
+    }
+    return true;
   }
 
   public async connect(userId: string): Promise<void> {
@@ -230,20 +291,40 @@ class WhatsAppManager {
         const text = extractText(msg.message);
         if (!text) continue;
 
-        if (msg.key.id && session.botSentIds.has(msg.key.id)) {
+        if (
+          (msg.key.id && (session.botSentIds.has(msg.key.id) || globalBotSentIds.has(msg.key.id))) ||
+          this.isRecentBotReply(text)
+        ) {
           continue;
         }
 
-        if (shouldReplyHi(text, msg.key, selfJids, session.botSentIds)) {
-          this.addLog(userId, 'incoming', `Self-chat received: "${text.trim()}"`);
+        if (shouldHandleSelfChatMessage(text, msg.key, selfJids, session.botSentIds)) {
+          const trimmedText = text.trim();
+          this.addLog(userId, 'incoming', `Self-chat received: "${trimmedText}"`);
           const targetJid = msg.key.remoteJid;
           if (targetJid) {
             try {
-              const sent = await sock.sendMessage(targetJid, { text: 'hello' });
+              const userFiles = await listUserFiles(userId);
+              const matchResult = matchDocumentQuery(trimmedText, userFiles);
+              const replyText = formatDocumentReply(matchResult, userFiles);
+
+              const preGeneratedId = `3EB0${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+              this.trackBotSentId(session, preGeneratedId);
+              this.trackBotReplyText(replyText);
+
+              const sent = await sock.sendMessage(
+                targetJid,
+                { text: replyText },
+                { messageId: preGeneratedId }
+              );
               this.trackBotSentId(session, sent?.key?.id);
-              this.addLog(userId, 'reply', 'Bot replied: "hello"');
+              const logSummary =
+                matchResult.type === 'match'
+                  ? `Sent ${matchResult.files.length} Drive link(s) for "${trimmedText}".`
+                  : `Replied (${matchResult.type}) for "${trimmedText}".`;
+              this.addLog(userId, 'reply', logSummary);
             } catch (err) {
-              this.addLog(userId, 'error', `Failed to send reply: ${String(err)}`);
+              this.addLog(userId, 'error', `Failed to process/reply: ${String(err)}`);
             }
           }
         }

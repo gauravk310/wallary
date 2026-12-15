@@ -58,6 +58,48 @@ export function isSelfChatMessage(
   return false;
 }
 
+const BOT_REPLY_PREFIXES = [
+  'hi! your wallary vault is empty',
+  'hi! send a document name',
+  'you have no documents saved in wallary',
+  'no document found',
+  '📂 *your wallary documents',
+  '📄 *',
+  'found *',
+];
+
+/**
+ * Returns true if the text matches a Wallary bot-generated reply format,
+ * preventing infinite self-reply loops even across multiple sessions or restarts.
+ */
+export function isLikelyBotReply(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized) return false;
+  return BOT_REPLY_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+/**
+ * Determines whether the bot should process a self-chat message.
+ * Guards against non-self chats, other senders, empty text, bot replies, and bot-sent loop IDs.
+ */
+export function shouldHandleSelfChatMessage(
+  text: string,
+  msgKey: MinimalMessageKey | undefined | null,
+  selfJids: Iterable<string>,
+  botSentIds: ReadonlySet<string>
+): boolean {
+  if (!isSelfChatMessage(msgKey, selfJids)) {
+    return false;
+  }
+  if (msgKey?.id && botSentIds.has(msgKey.id)) {
+    return false;
+  }
+  if (isLikelyBotReply(text)) {
+    return false;
+  }
+  return text.trim().length > 0;
+}
+
 /**
  * Determines whether the bot should reply with "Hi".
  * Guards against non-self chats, other senders, non-"Hi" text, and bot-sent loop IDs.
@@ -68,10 +110,7 @@ export function shouldReplyHi(
   selfJids: Iterable<string>,
   botSentIds: ReadonlySet<string>
 ): boolean {
-  if (!isSelfChatMessage(msgKey, selfJids)) {
-    return false;
-  }
-  if (msgKey?.id && botSentIds.has(msgKey.id)) {
+  if (!shouldHandleSelfChatMessage(text, msgKey, selfJids, botSentIds)) {
     return false;
   }
   return text.trim().toLowerCase() === 'hi';

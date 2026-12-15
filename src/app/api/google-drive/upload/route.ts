@@ -5,7 +5,7 @@ import {
   sanitizeDriveSegment,
   uploadFileToDrive,
 } from '@/lib/googleDrive';
-import { saveUserFile } from '@/lib/files';
+import { normalizeDocKey, saveUserFile } from '@/lib/files';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -59,6 +59,8 @@ export async function POST(request: Request) {
       userId: user.id,
       driveFileId: uploaded.id,
       fileName: uploaded.name,
+      docName: fileName,
+      normalizedName: normalizeDocKey(fileName),
       category,
       subCategory,
       drivePath: uploaded.drivePath,

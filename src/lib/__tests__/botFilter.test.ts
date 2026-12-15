@@ -3,6 +3,7 @@ import {
   extractText,
   isSelfChatMessage,
   normalizeJid,
+  shouldHandleSelfChatMessage,
   shouldReplyHi,
 } from '../whatsapp/botFilter';
 
@@ -101,6 +102,54 @@ describe('botFilter', () => {
       shouldReplyHi(
         'hello',
         { fromMe: true, remoteJid: '15551234567@s.whatsapp.net', id: 'msg-7' },
+        selfJids,
+        botSentIds
+      )
+    ).toBe(false);
+  });
+
+  it('allows document query messages in self-chat and blocks others', () => {
+    const botSentIds = new Set<string>(['bot-reply-2']);
+    expect(
+      shouldHandleSelfChatMessage(
+        'pancard',
+        { fromMe: true, remoteJid: '15551234567@s.whatsapp.net', id: 'msg-8' },
+        selfJids,
+        botSentIds
+      )
+    ).toBe(true);
+
+    expect(
+      shouldHandleSelfChatMessage(
+        'pancard',
+        { fromMe: false, remoteJid: '15559998888@s.whatsapp.net', id: 'msg-9' },
+        selfJids,
+        botSentIds
+      )
+    ).toBe(false);
+
+    expect(
+      shouldHandleSelfChatMessage(
+        'pancard',
+        { fromMe: true, remoteJid: '15551234567@s.whatsapp.net', id: 'bot-reply-2' },
+        selfJids,
+        botSentIds
+      )
+    ).toBe(false);
+
+    expect(
+      shouldHandleSelfChatMessage(
+        'Hi! Send a document name (for example: *collegeId*) or type *list* to see your 1 saved document.',
+        { fromMe: true, remoteJid: '15551234567@s.whatsapp.net', id: 'msg-10' },
+        selfJids,
+        botSentIds
+      )
+    ).toBe(false);
+
+    expect(
+      shouldHandleSelfChatMessage(
+        'No document found matching "test".',
+        { fromMe: true, remoteJid: '15551234567@s.whatsapp.net', id: 'msg-11' },
         selfJids,
         botSentIds
       )

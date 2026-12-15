@@ -8,6 +8,8 @@ export interface UserFileDoc {
   userId: string;
   driveFileId: string;
   fileName: string;
+  docName?: string;
+  normalizedName?: string;
   category: string;
   subCategory: string;
   drivePath: string;
@@ -22,6 +24,8 @@ export interface UserFileDTO {
   id: string;
   driveFileId: string;
   fileName: string;
+  docName: string;
+  normalizedName: string;
   category: string;
   subCategory: string;
   drivePath: string;
@@ -32,11 +36,26 @@ export interface UserFileDTO {
   uploadedAt: string;
 }
 
+/**
+ * Normalizes a document name for forgiving lookups (strips extension, lowercases,
+ * and removes spaces/punctuation).
+ */
+export function normalizeDocKey(value: string): string {
+  return value
+    .trim()
+    .replace(/\.[a-zA-Z0-9]{1,10}$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
 function toDTO(doc: UserFileDoc): UserFileDTO {
+  const docName = doc.docName || doc.fileName.replace(/\.[a-zA-Z0-9]{1,10}$/, '');
   return {
     id: doc._id ? doc._id.toHexString() : doc.driveFileId,
     driveFileId: doc.driveFileId,
     fileName: doc.fileName,
+    docName,
+    normalizedName: doc.normalizedName || normalizeDocKey(docName),
     category: doc.category,
     subCategory: doc.subCategory,
     drivePath: doc.drivePath,
@@ -51,7 +70,10 @@ function toDTO(doc: UserFileDoc): UserFileDTO {
 export async function listUserFiles(userId: string): Promise<UserFileDTO[]> {
   const db = await getDb();
   const col = db.collection<UserFileDoc>(COLLECTION_NAME);
-  await col.createIndex({ userId: 1, uploadedAt: -1 });
+  await Promise.all([
+    col.createIndex({ userId: 1, uploadedAt: -1 }),
+    col.createIndex({ userId: 1, normalizedName: 1 }),
+  ]);
   const docs = await col.find({ userId }).sort({ uploadedAt: -1 }).toArray();
   return docs.map(toDTO);
 }

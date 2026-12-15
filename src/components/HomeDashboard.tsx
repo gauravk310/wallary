@@ -17,6 +17,7 @@ import {
   Home,
   Loader2,
   LogOut,
+  MessageCircle,
   Plus,
   Search,
   Settings,
@@ -32,8 +33,32 @@ interface HomeDashboardProps {
   user: SessionUser;
 }
 
-type NavKey = 'home' | 'google-drive' | 'subscription' | 'settings' | 'help';
+type NavKey = 'home' | 'google-drive' | 'whatsapp' | 'subscription' | 'settings' | 'help';
 type SortField = 'fileName' | 'category' | 'subCategory' | 'uploadedAt' | 'owner';
+
+interface WhatsAppBotLog {
+  id: string;
+  timestamp: string;
+  type: 'info' | 'incoming' | 'reply' | 'ignored' | 'error';
+  message: string;
+}
+
+interface WhatsAppState {
+  status: 'disconnected' | 'connecting' | 'qr' | 'connected';
+  qrDataUrl: string | null;
+  phoneNumber: string | null;
+  displayName: string | null;
+  logs: WhatsAppBotLog[];
+}
+
+const DOC_NAME_SUGGESTIONS = [
+  'pancard',
+  'aadhaarcard',
+  'birthcertificate',
+  'passport',
+  'drivinglicense',
+];
+const CATEGORY_SUGGESTIONS = ['Personal', 'Finance', 'Education', 'Medical'];
 
 interface GoogleDriveStatus {
   configured: boolean;
@@ -116,6 +141,16 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
   const [isUploading, setIsUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const [waState, setWaState] = useState<WhatsAppState>({
+    status: 'disconnected',
+    qrDataUrl: null,
+    phoneNumber: null,
+    displayName: null,
+    logs: [],
+  });
+  const [waActionLoading, setWaActionLoading] = useState(false);
+  const [waError, setWaError] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
@@ -172,6 +207,35 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/whatsapp/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setWaState(data);
+        }
+      })
+      .catch(() => {});
+
+    const eventSource = new EventSource('/api/whatsapp/events');
+    eventSource.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data) as WhatsAppState;
+        if (active) {
+          setWaState(parsed);
+        }
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+
+    return () => {
+      active = false;
+      eventSource.close();
+    };
+  }, []);
+
   const userInitials = useMemo(() => getInitials(user.name), [user.name]);
 
   const navItems: {
@@ -194,6 +258,12 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
       dot: driveStatus.connected,
     },
     {
+      key: 'whatsapp',
+      label: 'WhatsApp Bot',
+      icon: <MessageCircle size={18} className="w-nav-icon" />,
+      dot: waState.status === 'connected',
+    },
+    {
       key: 'subscription',
       label: 'Subscription',
       icon: <CreditCard size={18} className="w-nav-icon" />,
@@ -210,7 +280,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     const q = sidebarQuery.trim().toLowerCase();
     if (!q) return navItems;
     return navItems.filter((item) => item.label.toLowerCase().includes(q));
-  }, [sidebarQuery, files.length, driveStatus.connected]);
+  }, [sidebarQuery, files.length, driveStatus.connected, waState.status]);
 
   const visibleFiles = useMemo(() => {
     const q = topQuery.trim().toLowerCase();
@@ -388,6 +458,40 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     await fetch('/api/auth/logout', { method: 'POST' });
     router.push('/login');
     router.refresh();
+  }
+
+  async function handleConnectWhatsApp() {
+    setWaActionLoading(true);
+    setWaError(null);
+    try {
+      const res = await fetch('/api/whatsapp/connect', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to start WhatsApp connection.');
+      }
+      setWaState(data);
+    } catch (err) {
+      setWaError(err instanceof Error ? err.message : 'Failed to connect WhatsApp.');
+    } finally {
+      setWaActionLoading(false);
+    }
+  }
+
+  async function handleDisconnectWhatsApp() {
+    setWaActionLoading(true);
+    setWaError(null);
+    try {
+      const res = await fetch('/api/whatsapp/disconnect', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to disconnect WhatsApp.');
+      }
+      setWaState(data);
+    } catch (err) {
+      setWaError(err instanceof Error ? err.message : 'Failed to disconnect WhatsApp.');
+    } finally {
+      setWaActionLoading(false);
+    }
   }
 
   const previewPath = [
@@ -632,6 +736,132 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                 )}
               </div>
             </section>
+          ) : activeNav === 'whatsapp' ? (
+            <section className="w-drive-panel" aria-label="WhatsApp Bot Connection">
+              <div className="w-drive-card">
+                <div className="w-drive-card-head">
+                  <div className="w-drive-icon-wrap w-wa-icon-wrap">
+                    <MessageCircle size={26} />
+                  </div>
+                  <div>
+                    <h1 className="w-drive-title">WhatsApp Document Bot</h1>
+                    <p className="w-drive-subtitle">
+                      Link your WhatsApp once, then open <strong>Message Yourself</strong> and type
+                      a document name like <code>pancard</code> or <code>send my aadhar</code> to
+                      instantly get your private Google Drive link.
+                    </p>
+                  </div>
+                </div>
+
+                {waError && <div className="w-modal-error">{waError}</div>}
+
+                {waState.status === 'connected' ? (
+                  <div className="w-drive-connected-box">
+                    <div className="w-drive-connected-info">
+                      <span className="w-drive-badge-ok">
+                        <CheckCircle2 size={14} /> Connected
+                      </span>
+                      <div className="w-drive-account">
+                        <strong>{waState.displayName || 'WhatsApp Account'}</strong>
+                        <span>
+                          {waState.phoneNumber ? `+${waState.phoneNumber}` : 'Self-chat active'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="w-drive-actions">
+                      <button
+                        type="button"
+                        className="w-drive-secondary-btn"
+                        onClick={handleDisconnectWhatsApp}
+                        disabled={waActionLoading}
+                      >
+                        {waActionLoading ? 'Disconnecting...' : 'Disconnect'}
+                      </button>
+                    </div>
+                  </div>
+                ) : waState.status === 'qr' && waState.qrDataUrl ? (
+                  <div className="w-wa-qr-box">
+                    <img
+                      src={waState.qrDataUrl}
+                      alt="WhatsApp Linked Devices QR Code"
+                      className="w-wa-qr-img"
+                    />
+                    <div className="w-wa-qr-steps">
+                      <h3>Scan with WhatsApp</h3>
+                      <ol>
+                        <li>Open WhatsApp on your phone</li>
+                        <li>
+                          Go to <strong>Settings → Linked Devices → Link a Device</strong>
+                        </li>
+                        <li>Point your phone at this QR code</li>
+                      </ol>
+                      <button
+                        type="button"
+                        className="w-drive-secondary-btn"
+                        onClick={handleDisconnectWhatsApp}
+                        disabled={waActionLoading}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-drive-actions">
+                    <button
+                      type="button"
+                      className="w-drive-primary-btn"
+                      onClick={handleConnectWhatsApp}
+                      disabled={waActionLoading || waState.status === 'connecting'}
+                    >
+                      {waActionLoading || waState.status === 'connecting' ? (
+                        <>
+                          <Loader2 size={16} className="w-spin" /> Generating QR...
+                        </>
+                      ) : (
+                        <>
+                          <MessageCircle size={16} /> Connect WhatsApp
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="w-drive-secondary-btn"
+                      onClick={() => setActiveNav('home')}
+                    >
+                      Back to Home
+                    </button>
+                  </div>
+                )}
+
+                <div className="w-wa-tips">
+                  <strong>Try sending in Message Yourself:</strong>
+                  <div className="w-chip-row">
+                    <code>pancard</code>
+                    <code>send my pan card</code>
+                    <code>aadhar</code>
+                    <code>birth certificate</code>
+                    <code>list</code>
+                  </div>
+                </div>
+
+                {waState.logs.length > 0 && (
+                  <div className="w-wa-logs">
+                    <h3>Recent Activity</h3>
+                    <ul>
+                      {waState.logs.slice(0, 8).map((log) => (
+                        <li key={log.id} className={`w-wa-log-item ${log.type}`}>
+                          <span className="w-wa-log-msg">{log.message}</span>
+                          <span className="w-wa-log-time">
+                            {formatUploadedAt(log.timestamp)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </section>
           ) : (
             <section aria-label="My Files">
               <div className="w-home-header">
@@ -838,16 +1068,29 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
 
             <form className="w-modal-form" onSubmit={handleAddFileSubmit}>
               <div className="w-field">
-                <label htmlFor="w-file-name">File Name</label>
+                <label htmlFor="w-file-name">Document Name</label>
                 <input
                   id="w-file-name"
                   type="text"
-                  placeholder="e.g. pancard"
+                  placeholder="e.g. pancard, aadhaarcard, birthcertificate"
                   value={fileNameInput}
                   onChange={(e) => setFileNameInput(e.target.value)}
                   disabled={isUploading}
                   required
                 />
+                <div className="w-chip-row">
+                  {DOC_NAME_SUGGESTIONS.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`w-suggest-chip ${fileNameInput === name ? 'active' : ''}`}
+                      onClick={() => setFileNameInput(name)}
+                      disabled={isUploading}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="w-field-row">
@@ -862,6 +1105,19 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                     disabled={isUploading}
                     required
                   />
+                  <div className="w-chip-row">
+                    {CATEGORY_SUGGESTIONS.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={`w-suggest-chip ${categoryInput === cat ? 'active' : ''}`}
+                        onClick={() => setCategoryInput(cat)}
+                        disabled={isUploading}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="w-field">

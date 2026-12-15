@@ -1829,3 +1829,153 @@ body {
   gap: 10px;
   margin-top: 4px;
 }
+
+/* WhatsApp Bot & Naming Chips */
+.w-wa-icon-wrap {
+  background: #dcfce7;
+  color: #16a34a;
+}
+
+.w-wa-qr-box {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding: 18px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+}
+
+.w-wa-qr-img {
+  width: 210px;
+  height: 210px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  padding: 6px;
+}
+
+.w-wa-qr-steps {
+  flex: 1;
+  min-width: 220px;
+}
+
+.w-wa-qr-steps h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  color: #0f172a;
+}
+
+.w-wa-qr-steps ol {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  color: #475569;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.w-wa-tips {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #f1f5f9;
+  font-size: 0.84rem;
+  color: #475569;
+}
+
+.w-wa-tips strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #0f172a;
+}
+
+.w-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.w-wa-tips .w-chip-row code {
+  background: #f1f5f9;
+  color: #334155;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+
+.w-suggest-chip {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.w-suggest-chip:hover:not(:disabled) {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #4f46e5;
+}
+
+.w-suggest-chip.active {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: #ffffff;
+}
+
+.w-wa-logs {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.w-wa-logs h3 {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+  color: #0f172a;
+}
+
+.w-wa-logs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.w-wa-log-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  font-size: 0.8rem;
+  color: #334155;
+}
+
+.w-wa-log-item.reply {
+  background: #f0fdf4;
+  border-color: #dcfce7;
+  color: #166534;
+}
+
+.w-wa-log-item.error {
+  background: #fef2f2;
+  border-color: #fee2e2;
+  color: #b91c1c;
+}
+
+.w-wa-log-time {
+  color: #94a3b8;
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
