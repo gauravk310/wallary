@@ -28,6 +28,7 @@ export interface WhatsAppPublicState {
   qrDataUrl: string | null;
   phoneNumber: string | null;
   displayName: string | null;
+  profilePicUrl: string | null;
   logs: BotLogEntry[];
 }
 
@@ -39,6 +40,7 @@ interface UserSession {
   qrDataUrl: string | null;
   phoneNumber: string | null;
   displayName: string | null;
+  profilePicUrl: string | null;
   logs: BotLogEntry[];
   botSentIds: Set<string>;
   listeners: Set<StateListener>;
@@ -96,6 +98,7 @@ class WhatsAppManager {
         qrDataUrl: null,
         phoneNumber: null,
         displayName: null,
+        profilePicUrl: null,
         logs: [],
         botSentIds: new Set<string>(),
         listeners: new Set<StateListener>(),
@@ -114,6 +117,7 @@ class WhatsAppManager {
       qrDataUrl: s.qrDataUrl,
       phoneNumber: s.phoneNumber,
       displayName: s.displayName,
+      profilePicUrl: s.profilePicUrl,
       logs: [...s.logs],
     };
   }
@@ -223,7 +227,24 @@ class WhatsAppManager {
 
     session.socket = sock;
 
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', (creds) => {
+      void saveCreds();
+      if (creds.me?.name && session.status === 'connected' && creds.me.name !== session.displayName) {
+        session.displayName = creds.me.name;
+        this.emit(userId);
+      }
+    });
+
+    sock.ev.on('contacts.upsert', (contacts) => {
+      if (session.status !== 'connected') return;
+      const normalized = normalizeJid(sock.user?.id);
+      const selfContact = contacts.find((c) => normalizeJid(c.id) === normalized);
+      const resolved = selfContact?.name || selfContact?.notify || selfContact?.verifiedName;
+      if (resolved && resolved !== session.displayName) {
+        session.displayName = resolved;
+        this.emit(userId);
+      }
+    });
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -244,12 +265,24 @@ class WhatsAppManager {
         session.qrDataUrl = null;
         const normalized = normalizeJid(sock.user?.id);
         session.phoneNumber = normalized.split('@')[0] || null;
-        session.displayName = sock.user?.name || null;
+        session.displayName = sock.user?.name || state.creds.me?.name || null;
+        session.profilePicUrl = null;
         this.addLog(
           userId,
           'info',
           `WhatsApp connected (${session.displayName ?? session.phoneNumber ?? 'Self Account'}).`
         );
+        try {
+          const pfp =
+            (await sock.profilePictureUrl(normalized, 'image').catch(() => null)) ||
+            (sock.user?.id ? await sock.profilePictureUrl(sock.user.id, 'image').catch(() => null) : null);
+          if (pfp && session.status === 'connected') {
+            session.profilePicUrl = pfp;
+            this.emit(userId);
+          }
+        } catch {
+          // User may not have a profile picture or privacy restricts access
+        }
       }
 
       if (connection === 'close') {
@@ -264,6 +297,7 @@ class WhatsAppManager {
           session.status = 'disconnected';
           session.phoneNumber = null;
           session.displayName = null;
+          session.profilePicUrl = null;
           if (loggedOut && fs.existsSync(authDir)) {
             fs.rmSync(authDir, { recursive: true, force: true });
           }
@@ -363,6 +397,7 @@ class WhatsAppManager {
     session.qrDataUrl = null;
     session.phoneNumber = null;
     session.displayName = null;
+    session.profilePicUrl = null;
     this.addLog(userId, 'info', 'WhatsApp session disconnected and cleared.');
   }
 }

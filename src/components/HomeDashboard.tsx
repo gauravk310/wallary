@@ -4,37 +4,40 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Swal from 'sweetalert2';
 import {
-  ArrowUpDown,
+  ArrowLeft,
+  Check,
   CheckCircle2,
-  CreditCard,
-  ExternalLink,
+  ChevronRight,
   File as FileIcon,
   FileImage,
+  FilePlus,
   FileSpreadsheet,
   FileText,
+  Folder,
   HardDrive,
-  HelpCircle,
   Home,
+  LayoutGrid,
   Loader2,
   LogOut,
+  Menu,
   MessageCircle,
-  Plus,
+  Moon,
   Search,
   Settings,
-  SlidersHorizontal,
+  Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type { SessionUser } from '@/lib/auth';
 import type { UserFileDTO } from '@/lib/files';
+import LabelInput from './LabelInput';
 
 interface HomeDashboardProps {
   user: SessionUser;
 }
 
-type NavKey = 'home' | 'google-drive' | 'whatsapp' | 'subscription' | 'settings' | 'help';
-type SortField = 'fileName' | 'category' | 'subCategory' | 'uploadedAt' | 'owner';
+type NavKey = 'home' | 'whatsapp' | 'google-drive' | 'settings';
 
 interface WhatsAppBotLog {
   id: string;
@@ -48,17 +51,9 @@ interface WhatsAppState {
   qrDataUrl: string | null;
   phoneNumber: string | null;
   displayName: string | null;
+  profilePicUrl: string | null;
   logs: WhatsAppBotLog[];
 }
-
-const DOC_NAME_SUGGESTIONS = [
-  'pancard',
-  'aadhaarcard',
-  'birthcertificate',
-  'passport',
-  'drivinglicense',
-];
-const CATEGORY_SUGGESTIONS = ['Personal', 'Finance', 'Education', 'Medical'];
 
 interface GoogleDriveStatus {
   configured: boolean;
@@ -66,6 +61,18 @@ interface GoogleDriveStatus {
   email?: string;
   name?: string;
   folderId?: string;
+}
+
+function showToast(icon: 'success' | 'error', title: string) {
+  void Swal.fire({
+    toast: true,
+    position: 'top-end',
+    icon,
+    title,
+    showConfirmButton: false,
+    timer: 3200,
+    timerProgressBar: true,
+  });
 }
 
 function getInitials(name: string): string {
@@ -87,24 +94,35 @@ function formatUploadedAt(iso: string): string {
   });
 }
 
-function renderMimeIcon(mimeType: string) {
-  if (mimeType.startsWith('image/')) return <FileImage size={16} />;
+function renderMimeIcon(mimeType: string, size = 16) {
+  if (mimeType.startsWith('image/')) return <FileImage size={size} />;
   if (mimeType.includes('spreadsheet') || mimeType.includes('excel') || mimeType.includes('csv')) {
-    return <FileSpreadsheet size={16} />;
+    return <FileSpreadsheet size={size} />;
   }
   if (mimeType.includes('pdf') || mimeType.includes('text') || mimeType.includes('word')) {
-    return <FileText size={16} />;
+    return <FileText size={size} />;
   }
-  return <FileIcon size={16} />;
+  return <FileIcon size={size} />;
 }
 
-function getPreviewFileName(desired: string, selectedFile: File | null): string {
-  const cleanDesired = desired.trim().replace(/[\\/]+/g, '-');
-  if (!selectedFile) return cleanDesired || 'file';
-  if (!cleanDesired) return selectedFile.name;
-  if (/\.[a-zA-Z0-9]{1,10}$/.test(cleanDesired)) return cleanDesired;
-  const extMatch = selectedFile.name.match(/(\.[a-zA-Z0-9]{1,10})$/);
-  return extMatch ? `${cleanDesired}${extMatch[1]}` : cleanDesired;
+function getFileTypeLabel(mimeType: string, fileName: string): string {
+  const extMatch = fileName.match(/\.([a-zA-Z0-9]{1,8})$/);
+  if (extMatch) return extMatch[1].toUpperCase();
+  if (mimeType.startsWith('image/')) return 'IMG';
+  if (mimeType.includes('pdf')) return 'PDF';
+  if (mimeType.includes('spreadsheet') || mimeType.includes('excel')) return 'SHEET';
+  if (mimeType.includes('csv')) return 'CSV';
+  if (mimeType.includes('word') || mimeType.includes('text')) return 'DOC';
+  return 'FILE';
+}
+
+function getFileBadgeTone(mimeType: string): 'green' | 'blue' | 'purple' | 'amber' {
+  if (mimeType.includes('spreadsheet') || mimeType.includes('excel') || mimeType.includes('csv')) {
+    return 'green';
+  }
+  if (mimeType.startsWith('image/')) return 'purple';
+  if (mimeType.includes('pdf')) return 'amber';
+  return 'blue';
 }
 
 export default function HomeDashboard({ user }: HomeDashboardProps) {
@@ -112,24 +130,37 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
   const modalFileInputRef = useRef<HTMLInputElement>(null);
 
   const [activeNav, setActiveNav] = useState<NavKey>('home');
-  const [sidebarQuery, setSidebarQuery] = useState('');
-  const [topQuery, setTopQuery] = useState('');
-  const [showPromo, setShowPromo] = useState(true);
+  const [categoryQuery, setCategoryQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedSubCategory, setSelectedSubCategory] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [isDark, setIsDark] = useState(false);
+
+  useEffect(() => {
+    setIsDark(document.documentElement.classList.contains('dark'));
+  }, []);
+
+  function toggleTheme() {
+    setIsDark((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      try {
+        localStorage.setItem('wallary-theme', next ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+      return next;
+    });
+  }
 
   const [files, setFiles] = useState<UserFileDTO[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
-  const [sortField, setSortField] = useState<SortField>('uploadedAt');
-  const [sortAsc, setSortAsc] = useState(false);
 
   const [driveStatus, setDriveStatus] = useState<GoogleDriveStatus>({
     configured: true,
     connected: false,
   });
   const [driveLoading, setDriveLoading] = useState(true);
-  const [driveNotice, setDriveNotice] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
 
   // Add File Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -146,6 +177,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     qrDataUrl: null,
     phoneNumber: null,
     displayName: null,
+    profilePicUrl: null,
     logs: [],
   });
   const [waActionLoading, setWaActionLoading] = useState(false);
@@ -162,16 +194,13 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
       setActiveNav('google-drive');
     }
     if (driveParam === 'connected') {
-      setDriveNotice({
-        type: 'success',
-        text: 'Google Drive connected! Uploaded files will now be saved to your Drive.',
-      });
+      showToast('success', 'Google Drive connected!');
     } else if (driveError) {
       const errorText =
         driveError === 'not_configured'
-          ? 'Google Drive OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env.'
+          ? 'Google Drive Connection Error.'
           : `Could not connect Google Drive: ${driveError}`;
-      setDriveNotice({ type: 'error', text: errorText });
+      showToast('error', errorText);
     }
 
     if (navParam || driveParam || driveError) {
@@ -238,85 +267,117 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
 
   const userInitials = useMemo(() => getInitials(user.name), [user.name]);
 
-  const navItems: {
-    key: NavKey;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    dot?: boolean;
-  }[] = [
-    {
-      key: 'home',
-      label: 'Home',
-      icon: <Home size={18} className="w-nav-icon" />,
-      badge: files.length,
-    },
-    {
-      key: 'google-drive',
-      label: 'Google Drive',
-      icon: <HardDrive size={18} className="w-nav-icon" />,
-      dot: driveStatus.connected,
-    },
-    {
-      key: 'whatsapp',
-      label: 'WhatsApp Bot',
-      icon: <MessageCircle size={18} className="w-nav-icon" />,
-      dot: waState.status === 'connected',
-    },
-    {
-      key: 'subscription',
-      label: 'Subscription',
-      icon: <CreditCard size={18} className="w-nav-icon" />,
-    },
-    { key: 'settings', label: 'Settings', icon: <Settings size={18} className="w-nav-icon" /> },
-    {
-      key: 'help',
-      label: 'Help & Support',
-      icon: <HelpCircle size={18} className="w-nav-icon" />,
-    },
-  ];
+  // Group real uploaded files into dynamic categories (no static data)
+  const categories = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        name: string;
+        subCategorySet: Set<string>;
+        fileCount: number;
+        latestAt: string;
+      }
+    >();
 
-  const filteredNavItems = useMemo(() => {
-    const q = sidebarQuery.trim().toLowerCase();
-    if (!q) return navItems;
-    return navItems.filter((item) => item.label.toLowerCase().includes(q));
-  }, [sidebarQuery, files.length, driveStatus.connected, waState.status]);
-
-  const visibleFiles = useMemo(() => {
-    const q = topQuery.trim().toLowerCase();
-    const list = files.filter((f) => {
-      if (!q) return true;
-      return (
-        f.fileName.toLowerCase().includes(q) ||
-        f.category.toLowerCase().includes(q) ||
-        f.subCategory.toLowerCase().includes(q) ||
-        f.owner.toLowerCase().includes(q) ||
-        f.drivePath.toLowerCase().includes(q)
-      );
-    });
-
-    return [...list].sort((a, b) => {
-      const av = String(a[sortField] ?? '').toLowerCase();
-      const bv = String(b[sortField] ?? '').toLowerCase();
-      if (av < bv) return sortAsc ? -1 : 1;
-      if (av > bv) return sortAsc ? 1 : -1;
-      return 0;
-    });
-  }, [files, topQuery, sortField, sortAsc]);
-
-  function handleSort(field: SortField) {
-    if (sortField === field) {
-      setSortAsc((prev) => !prev);
-    } else {
-      setSortField(field);
-      setSortAsc(true);
+    for (const file of files) {
+      const catName = file.category.trim() || 'Uncategorized';
+      const subName = file.subCategory.trim() || 'General';
+      const existing = map.get(catName);
+      if (!existing) {
+        map.set(catName, {
+          name: catName,
+          subCategorySet: new Set([subName]),
+          fileCount: 1,
+          latestAt: file.uploadedAt,
+        });
+      } else {
+        existing.subCategorySet.add(subName);
+        existing.fileCount += 1;
+        if (new Date(file.uploadedAt).getTime() > new Date(existing.latestAt).getTime()) {
+          existing.latestAt = file.uploadedAt;
+        }
+      }
     }
-  }
 
-  function openAddModal() {
+    const q = categoryQuery.trim().toLowerCase();
+    const list = Array.from(map.values()).map((entry) => ({
+      name: entry.name,
+      subCategoryCount: entry.subCategorySet.size,
+      fileCount: entry.fileCount,
+      latestAt: entry.latestAt,
+    }));
+
+    const filtered = q
+      ? list.filter((cat) => {
+          if (cat.name.toLowerCase().includes(q)) return true;
+          return files.some(
+            (f) =>
+              (f.category.trim() || 'Uncategorized') === cat.name &&
+              (f.subCategory.toLowerCase().includes(q) || f.fileName.toLowerCase().includes(q))
+          );
+        })
+      : list;
+
+    return filtered.sort((a, b) => a.name.localeCompare(b.name));
+  }, [files, categoryQuery]);
+
+  const subCategories = useMemo(() => {
+    if (!selectedCategory) return [];
+    const map = new Map<string, { name: string; fileCount: number; latestAt: string }>();
+
+    for (const file of files) {
+      const catName = file.category.trim() || 'Uncategorized';
+      if (catName !== selectedCategory) continue;
+      const subName = file.subCategory.trim() || 'General';
+      const existing = map.get(subName);
+      if (!existing) {
+        map.set(subName, { name: subName, fileCount: 1, latestAt: file.uploadedAt });
+      } else {
+        existing.fileCount += 1;
+        if (new Date(file.uploadedAt).getTime() > new Date(existing.latestAt).getTime()) {
+          existing.latestAt = file.uploadedAt;
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [files, selectedCategory]);
+
+  const subCategoryFiles = useMemo(() => {
+    if (!selectedCategory || !selectedSubCategory) return [];
+    return files
+      .filter((f) => {
+        const catName = f.category.trim() || 'Uncategorized';
+        const subName = f.subCategory.trim() || 'General';
+        return catName === selectedCategory && subName === selectedSubCategory;
+      })
+      .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+  }, [files, selectedCategory, selectedSubCategory]);
+
+  // Keep selection valid if files are deleted
+  useEffect(() => {
+    if (selectedCategory && !files.some((f) => (f.category.trim() || 'Uncategorized') === selectedCategory)) {
+      setSelectedCategory(null);
+      setSelectedSubCategory(null);
+      return;
+    }
+    if (
+      selectedCategory &&
+      selectedSubCategory &&
+      !files.some(
+        (f) =>
+          (f.category.trim() || 'Uncategorized') === selectedCategory &&
+          (f.subCategory.trim() || 'General') === selectedSubCategory
+      )
+    ) {
+      setSelectedSubCategory(null);
+    }
+  }, [files, selectedCategory, selectedSubCategory]);
+
+  function openAddModal(presetCategory?: string | null, presetSubCategory?: string | null) {
     setFileNameInput('');
-    setCategoryInput('');
-    setSubCategoryInput('');
+    setCategoryInput(presetCategory ?? selectedCategory ?? '');
+    setSubCategoryInput(presetSubCategory ?? selectedSubCategory ?? '');
     setSelectedFile(null);
     setModalError(null);
     setIsAddModalOpen(true);
@@ -373,10 +434,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
       const savedFile: UserFileDTO = data.file;
       setFiles((prev) => [savedFile, ...prev]);
       setIsAddModalOpen(false);
-      setDriveNotice({
-        type: 'success',
-        text: `Saved "${savedFile.fileName}" to ${savedFile.drivePath}`,
-      });
+      showToast('success', `Saved "${savedFile.fileName}" to Google Drive.`);
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
@@ -387,11 +445,11 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
   async function handleDeleteFile(file: UserFileDTO) {
     const result = await Swal.fire({
       title: 'Delete file?',
-      text: `"${file.fileName}" will be permanently deleted from your Google Drive (${file.drivePath}).`,
+      text: `"${file.fileName}" will be permanently deleted from your Google Drive.`,
       icon: 'warning',
       showCancelButton: true,
       confirmButtonColor: '#dc2626',
-      cancelButtonColor: '#64748b',
+      cancelButtonColor: '#dc2626',
       confirmButtonText: 'Yes, delete it',
       cancelButtonText: 'Cancel',
       reverseButtons: true,
@@ -400,7 +458,6 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     if (!result.isConfirmed) return;
 
     setDeletingId(file.id);
-    setDriveNotice(null);
     try {
       const res = await fetch(`/api/files/${encodeURIComponent(file.id)}`, {
         method: 'DELETE',
@@ -435,26 +492,50 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
   }
 
   async function handleDisconnectDrive() {
+    const result = await Swal.fire({
+      title: 'Disconnect Google Drive?',
+      text: 'You will need to reconnect Google Drive to upload or manage files.',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      cancelButtonColor: '#dc2626',
+      confirmButtonText: 'Yes, disconnect',
+      cancelButtonText: 'Cancel',
+      reverseButtons: true,
+    });
+
+    if (!result.isConfirmed) return;
+
     setDriveLoading(true);
-    setDriveNotice(null);
     try {
       const res = await fetch('/api/google-drive/disconnect', { method: 'POST' });
       if (!res.ok) {
         throw new Error('Failed to disconnect Google Drive.');
       }
       setDriveStatus((prev) => ({ ...prev, connected: false, email: undefined, name: undefined }));
-      setDriveNotice({ type: 'success', text: 'Google Drive disconnected.' });
+      showToast('success', 'Google Drive disconnected.');
     } catch (err) {
-      setDriveNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to disconnect Google Drive.',
-      });
+      showToast('error', err instanceof Error ? err.message : 'Failed to disconnect Google Drive.');
     } finally {
       setDriveLoading(false);
     }
   }
 
   async function handleLogout() {
+    const result = await Swal.fire({
+      title: 'Log out?',
+      text: 'Are you sure you want to log out of your account?',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      cancelButtonColor: '#dc2626',
+      confirmButtonText: 'Yes, log out',
+      cancelButtonText: 'Cancel',
+      reverseButtons: true,
+    });
+
+    if (!result.isConfirmed) return;
+
     await fetch('/api/auth/logout', { method: 'POST' });
     router.push('/login');
     router.refresh();
@@ -478,6 +559,22 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
   }
 
   async function handleDisconnectWhatsApp() {
+    if (waState.status === 'connected') {
+      const result = await Swal.fire({
+        title: 'Disconnect WhatsApp?',
+        text: 'Your WhatsApp connection will stop replying until you scan the QR code again.',
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc2626',
+        cancelButtonColor: '#dc2626',
+        confirmButtonText: 'Yes, disconnect',
+        cancelButtonText: 'Cancel',
+        reverseButtons: true,
+      });
+
+      if (!result.isConfirmed) return;
+    }
+
     setWaActionLoading(true);
     setWaError(null);
     try {
@@ -487,6 +584,9 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
         throw new Error(data.error || 'Failed to disconnect WhatsApp.');
       }
       setWaState(data);
+      if (waState.status === 'connected') {
+        showToast('success', 'WhatsApp disconnected.');
+      }
     } catch (err) {
       setWaError(err instanceof Error ? err.message : 'Failed to disconnect WhatsApp.');
     } finally {
@@ -494,134 +594,210 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
     }
   }
 
-  const previewPath = [
-    'Wallary',
-    categoryInput.trim() || 'Category',
-    subCategoryInput.trim() || 'Sub-Category',
-    getPreviewFileName(fileNameInput, selectedFile),
-  ].join(' / ');
-
   return (
     <div className="w-app">
-      {/* Left Sidebar */}
-      <aside className="w-sidebar">
-        <div className="w-brand">
-          <div className="w-brand-logo">W</div>
-          <span className="w-brand-name">Wallary</span>
-        </div>
-
-        <div className="w-sidebar-search">
-          <Search size={15} className="w-sidebar-search-icon" />
-          <input
-            type="text"
-            placeholder="Search..."
-            value={sidebarQuery}
-            onChange={(e) => setSidebarQuery(e.target.value)}
-            aria-label="Search sidebar"
-          />
-        </div>
-
-        <nav className="w-nav" aria-label="Primary navigation">
-          {filteredNavItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={`w-nav-item ${activeNav === item.key ? 'active' : ''}`}
-              onClick={() => setActiveNav(item.key)}
-            >
-              <span className="w-nav-left">
-                {item.icon}
-                <span>{item.label}</span>
-              </span>
-              {typeof item.badge === 'number' && (
-                <span className="w-nav-badge">{item.badge}</span>
-              )}
-              {item.dot && <span className="w-nav-dot" title="Connected" />}
-            </button>
-          ))}
-        </nav>
-
-        {showPromo && (
-          <div className="w-promo-card">
-            <div className="w-promo-head">
-              <span className="w-promo-title">Space Almost Expired</span>
-              <button
-                type="button"
-                className="w-promo-close"
-                onClick={() => setShowPromo(false)}
-                aria-label="Dismiss space warning"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <p className="w-promo-desc">
-              You&apos;re running out of space. Please upgrade or go pro today.
-            </p>
-            <div className="w-progress-track">
-              <div className="w-progress-fill" />
-            </div>
-            <div className="w-promo-actions">
-              <button
-                type="button"
-                className="w-promo-dismiss"
-                onClick={() => setShowPromo(false)}
-              >
-                Dismiss
-              </button>
-              <button
-                type="button"
-                className="w-promo-upgrade"
-                onClick={() => setActiveNav('subscription')}
-              >
-                Go Pro
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="w-user-footer">
-          <div className="w-user-info">
-            <div className="w-avatar">{userInitials}</div>
-            <div className="w-user-meta">
-              <div className="w-user-name">{user.name}</div>
-              <div className="w-user-role">Basic Member</div>
-            </div>
-          </div>
+      {/* Far-Left Icon Rail */}
+      <aside className="w-rail" aria-label="Primary navigation">
+        <div className="w-rail-top">
           <button
             type="button"
-            className="w-logout-btn"
+            className="w-rail-brand"
+            onClick={() => setActiveNav('home')}
+            title="Wallary"
+            aria-label="Wallary Home"
+          >
+            <img src="/logo.png" alt="Wallary" className="w-rail-logo" />
+          </button>
+
+          <button
+            type="button"
+            className={`w-rail-btn ${activeNav === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveNav('home')}
+            title="Home"
+            aria-label="Home"
+          >
+            <Home size={20} />
+          </button>
+
+          <button
+            type="button"
+            className={`w-rail-btn ${activeNav === 'whatsapp' ? 'active' : ''}`}
+            onClick={() => setActiveNav('whatsapp')}
+            title="WhatsApp"
+            aria-label="WhatsApp"
+          >
+            <img src="/whatsapp-icon.png" alt="WhatsApp" className="w-rail-icon-img" />
+            {waState.status === 'connected' && <span className="w-rail-dot" />}
+          </button>
+
+          <button
+            type="button"
+            className={`w-rail-btn ${activeNav === 'google-drive' ? 'active' : ''}`}
+            onClick={() => setActiveNav('google-drive')}
+            title="Google Drive"
+            aria-label="Google Drive"
+          >
+            <img src="/drive-icon.png" alt="Google Drive" className="w-rail-icon-img" />
+            {driveStatus.connected && <span className="w-rail-dot" />}
+          </button>
+        </div>
+
+        <div className="w-rail-bottom">
+          <button
+            type="button"
+            className={`w-rail-btn ${activeNav === 'settings' ? 'active' : ''}`}
+            onClick={() => setActiveNav('settings')}
+            title="Settings"
+            aria-label="Settings"
+          >
+            <Settings size={20} />
+          </button>
+
+          <button
+            type="button"
+            className="w-rail-btn"
             onClick={handleLogout}
             title="Logout"
             aria-label="Logout"
           >
-            <LogOut size={17} />
+            <LogOut size={20} />
           </button>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="w-main">
-        {/* Top Header */}
-        <header className="w-topbar">
-          <div className="w-top-search">
-            <Search size={15} className="w-top-search-icon" />
-            <input
-              type="text"
-              placeholder="Search files, categories, or owners..."
-              value={topQuery}
-              onChange={(e) => setTopQuery(e.target.value)}
-              aria-label="Search files"
-            />
+      {/* Categories List Pane (WhatsApp-style) */}
+      {activeNav === 'home' && (
+        <aside className="w-list-pane" aria-label="Categories">
+          <div className="w-list-header">
+            <h2 className="w-list-title">Categories</h2>
             <button
               type="button"
-              className="w-top-filter-btn"
-              aria-label="Filter search"
+              className="w-create-btn"
+              onClick={() => openAddModal()}
+              title="Add new document"
+              aria-label="Add new document"
             >
-              <SlidersHorizontal size={14} />
+              <FilePlus size={18} />
             </button>
           </div>
 
+          <div className="w-list-search">
+            <Search size={15} className="w-list-search-icon" />
+            <input
+              type="text"
+              placeholder="Search categories or docs..."
+              value={categoryQuery}
+              onChange={(e) => setCategoryQuery(e.target.value)}
+              aria-label="Search categories"
+            />
+          </div>
+
+          <div className="w-chat-list">
+            {filesLoading ? (
+              <div className="w-chat-empty">
+                <Loader2 size={18} className="w-spin" />
+                <span>Loading categories...</span>
+              </div>
+            ) : categories.length === 0 ? (
+              <div className="w-chat-empty">
+                <span>
+                  {categoryQuery.trim()
+                    ? 'No matching categories found.'
+                    : 'No categories yet. Click + above to upload your first document.'}
+                </span>
+              </div>
+            ) : (
+              categories.map((cat) => {
+                const isActive = selectedCategory === cat.name;
+                return (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    className={`w-chat-item ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      setSelectedCategory(cat.name);
+                      setSelectedSubCategory(null);
+                    }}
+                  >
+                    <div className="w-chat-avatar">{getInitials(cat.name)}</div>
+                    <div className="w-chat-meta">
+                      <div className="w-chat-row-top">
+                        <span className="w-chat-name">{cat.name}</span>
+                        <span className="w-chat-count">{cat.fileCount}</span>
+                      </div>
+                      <div className="w-chat-sub">
+                        {cat.subCategoryCount}{' '}
+                        {cat.subCategoryCount === 1 ? 'folder' : 'folders'} · {cat.fileCount}{' '}
+                        {cat.fileCount === 1 ? 'doc' : 'docs'}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* Right Main Workspace */}
+      <div className="w-main">
+        {/* Top Header */}
+        <header className="w-topbar">
+          <div className="w-topbar-left">
+            {activeNav === 'home' ? (
+              <div className="w-breadcrumb">
+                <button
+                  type="button"
+                  className={`w-crumb-btn ${!selectedCategory ? 'current' : ''}`}
+                  onClick={() => {
+                    setSelectedCategory(null);
+                    setSelectedSubCategory(null);
+                  }}
+                >
+                  Wallary
+                </button>
+                {selectedCategory && (
+                  <>
+                    <ChevronRight size={15} className="w-crumb-sep" />
+                    <button
+                      type="button"
+                      className={`w-crumb-btn ${!selectedSubCategory ? 'current' : ''}`}
+                      onClick={() => setSelectedSubCategory(null)}
+                    >
+                      {selectedCategory}
+                    </button>
+                  </>
+                )}
+                {selectedSubCategory && (
+                  <>
+                    <ChevronRight size={15} className="w-crumb-sep" />
+                    <span className="w-crumb-current">{selectedSubCategory}</span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="w-breadcrumb">
+                <span className="w-crumb-current">
+                  {activeNav === 'whatsapp'
+                    ? 'WhatsApp'
+                    : activeNav === 'google-drive'
+                      ? 'Google Drive'
+                      : 'Settings'}
+                </span>
+              </div>
+            )}
+          </div>
+
           <div className="w-topbar-actions">
+            <button
+              type="button"
+              className="w-icon-circle w-theme-toggle"
+              onClick={toggleTheme}
+              title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {isDark ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
             <div className="w-top-avatar-wrap" title={user.email}>
               <div className="w-avatar">{userInitials}</div>
               <span className="w-online-dot" />
@@ -631,46 +807,14 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
 
         {/* Workspace Body */}
         <main className="w-content">
-          {driveNotice && (
-            <div className={`w-drive-banner ${driveNotice.type}`}>
-              <span>{driveNotice.text}</span>
-              <div className="w-drive-banner-actions">
-                {driveNotice.type === 'error' && !driveStatus.connected && driveStatus.configured && (
-                  <button
-                    type="button"
-                    className="w-drive-banner-link"
-                    onClick={() => setActiveNav('google-drive')}
-                  >
-                    Connect Drive
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="w-promo-close"
-                  onClick={() => setDriveNotice(null)}
-                  aria-label="Dismiss notice"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-
           {activeNav === 'google-drive' ? (
             <section className="w-drive-panel" aria-label="Google Drive Connection">
               <div className="w-drive-card">
-                <div className="w-drive-card-head">
+                <div className="w-wa-card-head-center">
                   <div className="w-drive-icon-wrap">
-                    <HardDrive size={26} />
+                    <img src="/drive-icon.png" alt="Google Drive" className="w-card-head-icon" />
                   </div>
-                  <div>
-                    <h1 className="w-drive-title">Google Drive</h1>
-                    <p className="w-drive-subtitle">
-                      Connect your Google Drive account so every file you add in Wallary is
-                      automatically organized under{' '}
-                      <strong>Wallary / Category / Sub-Category / File</strong>.
-                    </p>
-                  </div>
+                  <h1 className="w-drive-title">Google Drive</h1>
                 </div>
 
                 {driveLoading ? (
@@ -686,85 +830,21 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                   </div>
                 ) : driveStatus.connected ? (
                   <div className="w-drive-connected-box">
-                    <div className="w-drive-connected-info">
-                      <span className="w-drive-badge-ok">
-                        <CheckCircle2 size={14} /> Connected
-                      </span>
-                      <div className="w-drive-account">
-                        <strong>{driveStatus.name || 'Google Account'}</strong>
-                        <span>{driveStatus.email}</span>
+                    <div className="w-wa-form-list">
+                      <div className="w-wa-form-row">
+                        <span className="w-wa-form-label">Name :</span>
+                        <span className="w-wa-form-value">
+                          {driveStatus.name || 'Google Account'}
+                        </span>
                       </div>
-                    </div>
-
-                    <div className="w-drive-actions">
-                      <button
-                        type="button"
-                        className="w-drive-primary-btn"
-                        onClick={() => {
-                          setActiveNav('home');
-                          openAddModal();
-                        }}
-                      >
-                        <Plus size={16} /> Add File
-                      </button>
-                      <button
-                        type="button"
-                        className="w-drive-secondary-btn"
-                        onClick={handleDisconnectDrive}
-                      >
-                        Disconnect
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="w-drive-actions">
-                    <button
-                      type="button"
-                      className="w-drive-primary-btn"
-                      onClick={handleConnectDrive}
-                    >
-                      <HardDrive size={16} /> Connect Google Drive
-                    </button>
-                    <button
-                      type="button"
-                      className="w-drive-secondary-btn"
-                      onClick={() => setActiveNav('home')}
-                    >
-                      Back to Home
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
-          ) : activeNav === 'whatsapp' ? (
-            <section className="w-drive-panel" aria-label="WhatsApp Bot Connection">
-              <div className="w-drive-card">
-                <div className="w-drive-card-head">
-                  <div className="w-drive-icon-wrap w-wa-icon-wrap">
-                    <MessageCircle size={26} />
-                  </div>
-                  <div>
-                    <h1 className="w-drive-title">WhatsApp Document Bot</h1>
-                    <p className="w-drive-subtitle">
-                      Link your WhatsApp once, then open <strong>Message Yourself</strong> and type
-                      a document name like <code>pancard</code> or <code>send my aadhar</code> to
-                      instantly get your private Google Drive link.
-                    </p>
-                  </div>
-                </div>
-
-                {waError && <div className="w-modal-error">{waError}</div>}
-
-                {waState.status === 'connected' ? (
-                  <div className="w-drive-connected-box">
-                    <div className="w-drive-connected-info">
-                      <span className="w-drive-badge-ok">
-                        <CheckCircle2 size={14} /> Connected
-                      </span>
-                      <div className="w-drive-account">
-                        <strong>{waState.displayName || 'WhatsApp Account'}</strong>
-                        <span>
-                          {waState.phoneNumber ? `+${waState.phoneNumber}` : 'Self-chat active'}
+                      <div className="w-wa-form-row">
+                        <span className="w-wa-form-label">Email :</span>
+                        <span className="w-wa-form-value">{driveStatus.email || '—'}</span>
+                      </div>
+                      <div className="w-wa-form-row">
+                        <span className="w-wa-form-label">Status :</span>
+                        <span className="w-drive-badge-ok">
+                          <CheckCircle2 size={14} /> Connected
                         </span>
                       </div>
                     </div>
@@ -772,7 +852,80 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                     <div className="w-drive-actions">
                       <button
                         type="button"
-                        className="w-drive-secondary-btn"
+                        className="w-danger-btn"
+                        onClick={handleDisconnectDrive}
+                        disabled={driveLoading}
+                      >
+                        {driveLoading ? 'Disconnecting...' : 'Disconnect'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-drive-actions w-drive-actions-center">
+                    <button
+                      type="button"
+                      className="w-connect-green-btn"
+                      onClick={handleConnectDrive}
+                    >
+                      <img src="/drive-icon.png" alt="" className="w-btn-icon-img" />
+                      Connect Google Drive
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : activeNav === 'whatsapp' ? (
+            <section className="w-drive-panel" aria-label="WhatsApp Connection">
+              <div className="w-drive-card">
+                <div className="w-wa-card-head-center">
+                  <div className="w-drive-icon-wrap w-wa-icon-wrap">
+                    <img src="/whatsapp-icon.png" alt="WhatsApp" className="w-card-head-icon" />
+                  </div>
+                  <h1 className="w-drive-title">WhatsApp</h1>
+                </div>
+
+                {waError && <div className="w-modal-error">{waError}</div>}
+
+                {waState.status === 'connected' ? (
+                  <div className="w-drive-connected-box">
+                    <div className="w-wa-profile-header">
+                      {waState.profilePicUrl ? (
+                        <img
+                          src={waState.profilePicUrl}
+                          alt={waState.displayName || 'WhatsApp Profile'}
+                          className="w-wa-pfp"
+                        />
+                      ) : (
+                        <div className="w-wa-pfp-fallback">
+                          {getInitials(waState.displayName || 'WA')}
+                        </div>
+                      )}
+                      <div className="w-wa-form-list">
+                        <div className="w-wa-form-row">
+                          <span className="w-wa-form-label">Name :</span>
+                          <span className="w-wa-form-value">
+                            {waState.displayName || 'WhatsApp Account'}
+                          </span>
+                        </div>
+                        <div className="w-wa-form-row">
+                          <span className="w-wa-form-label">Phone Number :</span>
+                          <span className="w-wa-form-value">
+                            {waState.phoneNumber ? `+${waState.phoneNumber}` : 'Self-chat active'}
+                          </span>
+                        </div>
+                        <div className="w-wa-form-row">
+                          <span className="w-wa-form-label">Status :</span>
+                          <span className="w-drive-badge-ok">
+                            <CheckCircle2 size={14} /> Connected
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="w-drive-actions">
+                      <button
+                        type="button"
+                        className="w-danger-btn"
                         onClick={handleDisconnectWhatsApp}
                         disabled={waActionLoading}
                       >
@@ -798,7 +951,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                       </ol>
                       <button
                         type="button"
-                        className="w-drive-secondary-btn"
+                        className="w-danger-btn"
                         onClick={handleDisconnectWhatsApp}
                         disabled={waActionLoading}
                       >
@@ -807,10 +960,10 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                     </div>
                   </div>
                 ) : (
-                  <div className="w-drive-actions">
+                  <div className="w-drive-actions w-drive-actions-center">
                     <button
                       type="button"
-                      className="w-drive-primary-btn"
+                      className="w-connect-green-btn"
                       onClick={handleConnectWhatsApp}
                       disabled={waActionLoading || waState.status === 'connecting'}
                     >
@@ -820,197 +973,372 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                         </>
                       ) : (
                         <>
-                          <MessageCircle size={16} /> Connect WhatsApp
+                          <img src="/whatsapp-icon.png" alt="" className="w-btn-icon-img" />
+                          Connect WhatsApp
                         </>
                       )}
                     </button>
-                    <button
-                      type="button"
-                      className="w-drive-secondary-btn"
-                      onClick={() => setActiveNav('home')}
-                    >
-                      Back to Home
-                    </button>
-                  </div>
-                )}
-
-                <div className="w-wa-tips">
-                  <strong>Try sending in Message Yourself:</strong>
-                  <div className="w-chip-row">
-                    <code>pancard</code>
-                    <code>send my pan card</code>
-                    <code>aadhar</code>
-                    <code>birth certificate</code>
-                    <code>list</code>
-                  </div>
-                </div>
-
-                {waState.logs.length > 0 && (
-                  <div className="w-wa-logs">
-                    <h3>Recent Activity</h3>
-                    <ul>
-                      {waState.logs.slice(0, 8).map((log) => (
-                        <li key={log.id} className={`w-wa-log-item ${log.type}`}>
-                          <span className="w-wa-log-msg">{log.message}</span>
-                          <span className="w-wa-log-time">
-                            {formatUploadedAt(log.timestamp)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
                   </div>
                 )}
               </div>
             </section>
-          ) : (
-            <section aria-label="My Files">
-              <div className="w-home-header">
-                <div>
-                  <h1 className="w-all-title">
-                    <span>My Files</span>
-                  </h1>
-                  <p className="w-home-subtitle">
-                    {driveStatus.connected
-                      ? `Connected to ${driveStatus.email} • Saved under Wallary / Category / Sub-Category`
-                      : 'Connect your Google Drive on the Drive tab to start uploading organized files.'}
-                  </p>
+          ) : activeNav === 'settings' ? (
+            <section className="w-drive-panel" aria-label="Settings">
+              <div className="w-drive-card">
+                <div className="w-drive-card-head">
+                  <div className="w-drive-icon-wrap">
+                    <Settings size={26} />
+                  </div>
+                  <div>
+                    <h1 className="w-drive-title">Settings</h1>
+                    <p className="w-drive-subtitle">
+                      Manage your Wallary profile, appearance, and connected services.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="w-home-header-actions">
-                  {!driveLoading && !driveStatus.connected && (
+                <div className="w-drive-connected-box">
+                  <div className="w-drive-connected-info">
+                    <div className="w-drive-account">
+                      <strong>{user.name}</strong>
+                      <span>{user.email}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="w-drive-secondary-btn"
+                      onClick={toggleTheme}
+                    >
+                      {isDark ? <Sun size={16} /> : <Moon size={16} />}
+                      {isDark ? 'Light Mode' : 'Dark Mode'}
+                    </button>
+                  </div>
+
+                  <div className="w-drive-actions">
                     <button
                       type="button"
                       className="w-drive-secondary-btn"
                       onClick={() => setActiveNav('google-drive')}
                     >
-                      <HardDrive size={16} /> Connect Google Drive
+                      <HardDrive size={16} />
+                      {driveStatus.connected ? 'Drive Connected' : 'Connect Google Drive'}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      className="w-drive-secondary-btn"
+                      onClick={() => setActiveNav('whatsapp')}
+                    >
+                      <MessageCircle size={16} />
+                      {waState.status === 'connected' ? 'WhatsApp Connected' : 'Connect WhatsApp'}
+                    </button>
+                    <button
+                      type="button"
+                      className="w-action-pill delete"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={15} />
+                      <span>Log out</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : !selectedCategory ? (
+            <section className="w-empty-stage" aria-label="Workspace Home">
+              <div className="w-stage-actions">
+                <button
+                  type="button"
+                  className="w-stage-action"
+                  onClick={() => openAddModal()}
+                >
+                  <span className="w-stage-circle">
+                    <FilePlus size={22} />
+                  </span>
+                  <span className="w-stage-label">Add document</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="w-stage-action"
+                  onClick={() => setActiveNav('google-drive')}
+                >
+                  <span className="w-stage-circle">
+                    <img src="/drive-icon.png" alt="Google Drive" className="w-stage-icon-img" />
+                  </span>
+                  <span className="w-stage-label">
+                    {driveStatus.connected ? 'Google Drive' : 'Connect Drive'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="w-stage-action"
+                  onClick={() => setActiveNav('whatsapp')}
+                >
+                  <span className="w-stage-circle">
+                    <img src="/whatsapp-icon.png" alt="WhatsApp" className="w-stage-icon-img" />
+                  </span>
+                  <span className="w-stage-label">WhatsApp</span>
+                </button>
+              </div>
+              <p className="w-stage-hint">
+                {files.length > 0
+                  ? 'Select a category on the left to view its sub-category folders.'
+                  : 'No documents uploaded yet. Click Add document to organize your files.'}
+              </p>
+            </section>
+          ) : !selectedSubCategory ? (
+            <section aria-label="Sub-categories">
+              <div className="w-folder-header">
+                <div>
+                  <h1 className="w-all-title">{selectedCategory}</h1>
+                  <p className="w-home-subtitle">
+                    {subCategories.length}{' '}
+                    {subCategories.length === 1 ? 'sub-category' : 'sub-categories'}
+                  </p>
+                </div>
+
+                <div className="w-segmented-toggle" role="group" aria-label="View mode">
                   <button
                     type="button"
-                    className="w-add-file-btn"
-                    onClick={openAddModal}
+                    className={`w-seg-btn ${viewMode === 'table' ? 'active' : ''}`}
+                    onClick={() => setViewMode('table')}
+                    title="Table view"
+                    aria-label="Table view"
+                    aria-pressed={viewMode === 'table'}
                   >
-                    <Plus size={17} /> Add File
+                    {viewMode === 'table' && <Check size={14} />}
+                    <Menu size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`w-seg-btn ${viewMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setViewMode('grid')}
+                    title="Folder view"
+                    aria-label="Folder view"
+                    aria-pressed={viewMode === 'grid'}
+                  >
+                    {viewMode === 'grid' && <Check size={14} />}
+                    <LayoutGrid size={15} />
                   </button>
                 </div>
               </div>
 
-              <div className="w-table-wrap">
-                <table className="w-table">
-                  <thead>
-                    <tr>
-                      <th onClick={() => handleSort('fileName')}>
-                        <span className="w-th-inner">
-                          File Name <ArrowUpDown size={13} />
-                        </span>
-                      </th>
-                      <th onClick={() => handleSort('category')}>
-                        <span className="w-th-inner">
-                          Category <ArrowUpDown size={13} />
-                        </span>
-                      </th>
-                      <th onClick={() => handleSort('subCategory')}>
-                        <span className="w-th-inner">
-                          Sub-Category <ArrowUpDown size={13} />
-                        </span>
-                      </th>
-                      <th onClick={() => handleSort('uploadedAt')}>
-                        <span className="w-th-inner">
-                          Uploaded At <ArrowUpDown size={13} />
-                        </span>
-                      </th>
-                      <th onClick={() => handleSort('owner')}>
-                        <span className="w-th-inner">
-                          Owner <ArrowUpDown size={13} />
-                        </span>
-                      </th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filesLoading ? (
+              {viewMode === 'grid' ? (
+                <div className="w-drive-folders-grid">
+                  {subCategories.map((sub) => (
+                    <button
+                      key={sub.name}
+                      type="button"
+                      className="w-drive-folder-card"
+                      onClick={() => setSelectedSubCategory(sub.name)}
+                    >
+                      <span className="w-drive-folder-left">
+                        <Folder size={20} className="w-drive-folder-icon" />
+                        <span className="w-drive-folder-name">{sub.name}</span>
+                      </span>
+                      <span className="w-drive-folder-count">{sub.fileCount}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="w-table-wrap">
+                  <table className="w-table">
+                    <thead>
                       <tr>
-                        <td colSpan={6} className="w-table-empty">
-                          <span className="w-table-loading">
-                            <Loader2 size={16} className="w-spin" /> Loading files...
-                          </span>
-                        </td>
+                        <th>Name</th>
+                        <th>Documents</th>
+                        <th>Last Modified</th>
                       </tr>
-                    ) : visibleFiles.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="w-table-empty">
-                          No files added yet. Click <strong>Add File</strong> to upload your first
-                          document to Google Drive.
-                        </td>
-                      </tr>
-                    ) : (
-                      visibleFiles.map((file) => (
-                        <tr key={file.id}>
+                    </thead>
+                    <tbody>
+                      {subCategories.map((sub) => (
+                        <tr
+                          key={sub.name}
+                          className="w-table-row-clickable"
+                          onClick={() => setSelectedSubCategory(sub.name)}
+                        >
                           <td>
                             <div className="w-file-cell">
-                              <span className="w-file-badge green">
-                                {renderMimeIcon(file.mimeType)}
-                              </span>
-                              <div className="w-file-name-stack">
-                                <span className="w-file-name-text">{file.fileName}</span>
-                                <span className="w-file-path-text">{file.drivePath}</span>
-                              </div>
+                              <Folder size={18} className="w-drive-folder-icon" />
+                              <span className="w-file-name-text">{sub.name}</span>
                             </div>
                           </td>
                           <td>
-                            <span className="w-cat-pill">{file.category}</span>
+                            {sub.fileCount} {sub.fileCount === 1 ? 'file' : 'files'}
                           </td>
-                          <td>
-                            <span className="w-subcat-pill">{file.subCategory}</span>
-                          </td>
-                          <td>{formatUploadedAt(file.uploadedAt)}</td>
-                          <td>
-                            <div className="w-owner-cell">
-                              <span
-                                className="w-owner-avatar"
-                                style={{ background: '#16a34a' }}
-                              >
-                                {getInitials(file.owner)}
-                              </span>
-                              <span>{file.owner}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="w-row-actions">
-                              <button
-                                type="button"
-                                className="w-action-pill open"
-                                onClick={() =>
-                                  window.open(file.driveUrl, '_blank', 'noopener,noreferrer')
-                                }
-                                title="Open in Google Drive"
-                              >
-                                <ExternalLink size={14} />
-                                <span>Open</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="w-action-pill delete"
-                                onClick={() => handleDeleteFile(file)}
-                                disabled={deletingId === file.id}
-                                title="Delete from Google Drive"
-                              >
-                                {deletingId === file.id ? (
-                                  <Loader2 size={14} className="w-spin" />
-                                ) : (
-                                  <Trash2 size={14} />
-                                )}
-                                <span>Delete</span>
-                              </button>
-                            </div>
-                          </td>
+                          <td>{formatUploadedAt(sub.latestAt)}</td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          ) : (
+            <section aria-label="Documents">
+              <div className="w-folder-header">
+                <div className="w-folder-title-wrap">
+                  <button
+                    type="button"
+                    className="w-back-btn"
+                    onClick={() => setSelectedSubCategory(null)}
+                    title={`Back to ${selectedCategory}`}
+                    aria-label={`Back to ${selectedCategory}`}
+                  >
+                    <ArrowLeft size={17} />
+                  </button>
+                  <div>
+                    <h1 className="w-all-title">{selectedSubCategory}</h1>
+                    <p className="w-home-subtitle">
+                      {selectedCategory} · {subCategoryFiles.length}{' '}
+                      {subCategoryFiles.length === 1 ? 'document' : 'documents'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="w-segmented-toggle" role="group" aria-label="View mode">
+                  <button
+                    type="button"
+                    className={`w-seg-btn ${viewMode === 'table' ? 'active' : ''}`}
+                    onClick={() => setViewMode('table')}
+                    title="Table view"
+                    aria-label="Table view"
+                    aria-pressed={viewMode === 'table'}
+                  >
+                    {viewMode === 'table' && <Check size={14} />}
+                    <Menu size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`w-seg-btn ${viewMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setViewMode('grid')}
+                    title="Grid view"
+                    aria-label="Grid view"
+                    aria-pressed={viewMode === 'grid'}
+                  >
+                    {viewMode === 'grid' && <Check size={14} />}
+                    <LayoutGrid size={15} />
+                  </button>
+                </div>
               </div>
+
+              {viewMode === 'grid' ? (
+                <div className="w-drive-docs-grid">
+                {subCategoryFiles.map((file) => {
+                  const tone = getFileBadgeTone(file.mimeType);
+                  const typeLabel = getFileTypeLabel(file.mimeType, file.fileName);
+                  return (
+                    <div key={file.id} className="w-drive-doc-card">
+                      <div className="w-drive-doc-head">
+                        <div className="w-drive-doc-title-wrap">
+                          <span className={`w-drive-doc-mini ${tone}`}>
+                            {renderMimeIcon(file.mimeType, 14)}
+                          </span>
+                          <span className="w-drive-doc-name" title={file.fileName}>
+                            {file.fileName}
+                          </span>
+                        </div>
+                        <div className="w-drive-doc-actions">
+                          <button
+                            type="button"
+                            className="w-row-action-btn danger"
+                            onClick={() => handleDeleteFile(file)}
+                            disabled={deletingId === file.id}
+                            title="Delete from Google Drive"
+                            aria-label={`Delete ${file.fileName}`}
+                          >
+                            {deletingId === file.id ? (
+                              <Loader2 size={14} className="w-spin" />
+                            ) : (
+                              <Trash2 size={14} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="w-drive-doc-preview"
+                        onClick={() =>
+                          window.open(file.driveUrl, '_blank', 'noopener,noreferrer')
+                        }
+                        title="Open in Google Drive"
+                      >
+                        <span className={`w-drive-doc-badge ${tone}`}>
+                          {renderMimeIcon(file.mimeType, 34)}
+                          <span>{typeLabel}</span>
+                        </span>
+                      </button>
+
+                      <div className="w-drive-doc-foot">
+                        <span>{file.owner}</span>
+                        <span>{formatUploadedAt(file.uploadedAt)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              ) : (
+                <div className="w-table-wrap">
+                  <table className="w-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Owner</th>
+                        <th>Uploaded At</th>
+                        <th className="w-th-actions">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subCategoryFiles.map((file) => {
+                        const tone = getFileBadgeTone(file.mimeType);
+                        return (
+                          <tr key={file.id}>
+                            <td>
+                              <div className="w-file-cell">
+                                <span className={`w-drive-doc-mini ${tone}`}>
+                                  {renderMimeIcon(file.mimeType, 14)}
+                                </span>
+                                <span className="w-file-name-text">{file.fileName}</span>
+                              </div>
+                            </td>
+                            <td>{file.owner}</td>
+                            <td>{formatUploadedAt(file.uploadedAt)}</td>
+                            <td>
+                              <div className="w-row-actions">
+                                <button
+                                  type="button"
+                                  className="w-action-pill view"
+                                  onClick={() =>
+                                    window.open(file.driveUrl, '_blank', 'noopener,noreferrer')
+                                  }
+                                  title="View in Google Drive"
+                                >
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="w-action-pill delete"
+                                  onClick={() => handleDeleteFile(file)}
+                                  disabled={deletingId === file.id}
+                                  title="Delete from Google Drive"
+                                >
+                                  {deletingId === file.id ? (
+                                    <Loader2 size={14} className="w-spin" />
+                                  ) : (
+                                    <Trash2 size={14} />
+                                  )}
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           )}
         </main>
@@ -1067,71 +1395,36 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
             {modalError && <div className="w-modal-error">{modalError}</div>}
 
             <form className="w-modal-form" onSubmit={handleAddFileSubmit}>
-              <div className="w-field">
-                <label htmlFor="w-file-name">Document Name</label>
-                <input
-                  id="w-file-name"
-                  type="text"
-                  placeholder="e.g. pancard, aadhaarcard, birthcertificate"
-                  value={fileNameInput}
-                  onChange={(e) => setFileNameInput(e.target.value)}
+              <LabelInput
+                id="w-file-name"
+                kind="text"
+                textLabel="Document Name"
+                value={fileNameInput}
+                onChange={setFileNameInput}
+                disabled={isUploading}
+                required
+              />
+
+              <div className="w-field-row">
+                <LabelInput
+                  id="w-category"
+                  kind="text"
+                  textLabel="Category"
+                  value={categoryInput}
+                  onChange={setCategoryInput}
                   disabled={isUploading}
                   required
                 />
-                <div className="w-chip-row">
-                  {DOC_NAME_SUGGESTIONS.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={`w-suggest-chip ${fileNameInput === name ? 'active' : ''}`}
-                      onClick={() => setFileNameInput(name)}
-                      disabled={isUploading}
-                    >
-                      {name}
-                    </button>
-                  ))}
-                </div>
-              </div>
 
-              <div className="w-field-row">
-                <div className="w-field">
-                  <label htmlFor="w-category">Category</label>
-                  <input
-                    id="w-category"
-                    type="text"
-                    placeholder="e.g. Personal"
-                    value={categoryInput}
-                    onChange={(e) => setCategoryInput(e.target.value)}
-                    disabled={isUploading}
-                    required
-                  />
-                  <div className="w-chip-row">
-                    {CATEGORY_SUGGESTIONS.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        className={`w-suggest-chip ${categoryInput === cat ? 'active' : ''}`}
-                        onClick={() => setCategoryInput(cat)}
-                        disabled={isUploading}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="w-field">
-                  <label htmlFor="w-subcategory">Sub-Category</label>
-                  <input
-                    id="w-subcategory"
-                    type="text"
-                    placeholder="e.g. Doc"
-                    value={subCategoryInput}
-                    onChange={(e) => setSubCategoryInput(e.target.value)}
-                    disabled={isUploading}
-                    required
-                  />
-                </div>
+                <LabelInput
+                  id="w-subcategory"
+                  kind="text"
+                  textLabel="Sub-Category"
+                  value={subCategoryInput}
+                  onChange={setSubCategoryInput}
+                  disabled={isUploading}
+                  required
+                />
               </div>
 
               <div className="w-field">
@@ -1165,15 +1458,10 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                 </button>
               </div>
 
-              <div className="w-path-preview">
-                <span className="w-path-preview-label">Drive Path:</span>
-                <code>{previewPath}</code>
-              </div>
-
               <div className="w-modal-actions">
                 <button
                   type="button"
-                  className="w-drive-secondary-btn"
+                  className="w-danger-btn"
                   onClick={closeAddModal}
                   disabled={isUploading}
                 >
@@ -1181,16 +1469,16 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                 </button>
                 <button
                   type="submit"
-                  className="w-add-file-btn"
+                  className="w-save-blue-btn"
                   disabled={isUploading || !driveStatus.connected}
                 >
                   {isUploading ? (
                     <>
-                      <Loader2 size={16} className="w-spin" /> Saving to Drive...
+                      <Loader2 size={16} className="w-spin" /> Saving...
                     </>
                   ) : (
                     <>
-                      <Upload size={16} /> Save to Drive
+                      <img src="/drive-icon.png" alt="" className="w-btn-icon-img" /> Save
                     </>
                   )}
                 </button>

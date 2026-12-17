@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff } from 'lucide-react';
+import LabelInput from './LabelInput';
 
 interface AuthFormProps {
   mode: 'login' | 'register';
@@ -15,7 +15,6 @@ export default function AuthForm({ mode }: AuthFormProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -144,6 +143,7 @@ export default function AuthForm({ mode }: AuthFormProps) {
       <section className="auth-right">
         <div className="auth-form-wrap">
           <div className="auth-wordmark">
+            <img src="/logo.png" alt="Wallary logo" className="auth-wordmark-logo" />
             <span>WALLARY</span>
             <span className="auth-wordmark-accent">HUB</span>
           </div>
@@ -153,71 +153,57 @@ export default function AuthForm({ mode }: AuthFormProps) {
           <form onSubmit={handleSubmit}>
             {isRegister && (
               <div className="auth-field">
-                <label htmlFor="name">Full Name</label>
-                <input
+                <LabelInput
                   id="name"
-                  className="auth-input"
-                  type="text"
-                  required
-                  placeholder="Gaurav Kadam"
+                  kind="text"
+                  textLabel="Full Name"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={setName}
+                  disabled={loading}
+                  required
                 />
               </div>
             )}
 
             <div className="auth-field">
-              <label htmlFor="email">Email</label>
-              <input
+              <LabelInput
                 id="email"
-                className="auth-input"
-                type="email"
-                required
-                autoComplete="email"
-                placeholder="you@example.com"
+                kind="email"
+                label="Email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={setEmail}
+                autoComplete="email"
+                disabled={loading}
+                required
               />
             </div>
 
             <div className="auth-field">
-              <label htmlFor="password">Password</label>
-              <div className="password-wrap">
-                <input
-                  id="password"
-                  className="auth-input auth-input-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  autoComplete={isRegister ? 'new-password' : 'current-password'}
-                  placeholder="••••••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="auth-eye-btn"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+              <LabelInput
+                id="password"
+                kind="password"
+                passwordLabel="Password"
+                value={password}
+                onChange={setPassword}
+                minLength={6}
+                autoComplete={isRegister ? 'new-password' : 'current-password'}
+                disabled={loading}
+                required
+              />
             </div>
 
             {isRegister && (
               <div className="auth-field">
-                <label htmlFor="confirmPassword">Confirm Password</label>
-                <input
+                <LabelInput
                   id="confirmPassword"
-                  className="auth-input"
-                  type={showPassword ? 'text' : 'password'}
-                  required
+                  kind="password"
+                  passwordLabel="Confirm Password"
+                  value={confirmPassword}
+                  onChange={setConfirmPassword}
                   minLength={6}
                   autoComplete="new-password"
-                  placeholder="••••••••••••"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  disabled={loading}
+                  required
                 />
               </div>
             )}
