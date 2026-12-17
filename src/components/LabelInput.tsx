@@ -41,6 +41,7 @@ export interface LabelInputProps {
   minLength?: number;
   autoComplete?: string;
   id?: string;
+  suggestions?: string[];
   style?: React.CSSProperties;
 }
 
@@ -98,6 +99,7 @@ export default function LabelInput(props: LabelInputProps) {
     minLength,
     autoComplete,
     id: customId,
+    suggestions,
     style,
   } = props;
 
@@ -159,6 +161,16 @@ export default function LabelInput(props: LabelInputProps) {
   const [show, setShow] = useState(false);
   const [flip, setFlip] = useState(0);
   const [checked, setChecked] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+
+  const filteredSuggestions = React.useMemo(() => {
+    if (!suggestions || suggestions.length === 0) return [];
+    const q = value.trim().toLowerCase();
+    if (!q) return suggestions;
+    return suggestions.filter(
+      (item) => item.toLowerCase().includes(q) && item.toLowerCase() !== q
+    );
+  }, [suggestions, value]);
 
   const lab = useRef<HTMLLabelElement | null>(null);
   const [lw, setLw] = useState(40);
@@ -211,6 +223,7 @@ export default function LabelInput(props: LabelInputProps) {
     <div
       ref={wrapRef}
       style={{
+        position: 'relative',
         width: typeof width === 'number' ? width : '100%',
         minWidth: 0,
         ...style,
@@ -362,15 +375,45 @@ export default function LabelInput(props: LabelInputProps) {
             onChange={(e) => {
               const v = e.target.value;
               setValue(v);
+              setActiveIdx(-1);
               if (checked && (!v || EMAIL.test(v.trim()))) setChecked(false);
               onChange?.(v);
             }}
-            onFocus={() => setFocus(true)}
+            onFocus={() => {
+              setFocus(true);
+              setActiveIdx(-1);
+            }}
             onBlur={() => {
               setFocus(false);
+              setActiveIdx(-1);
               if (email && value) setChecked(true);
             }}
             onKeyDown={(e) => {
+              if (focus && filteredSuggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveIdx((i) => (i + 1) % filteredSuggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveIdx((i) => (i <= 0 ? filteredSuggestions.length - 1 : i - 1));
+                  return;
+                }
+                if (e.key === 'Enter' && activeIdx >= 0 && filteredSuggestions[activeIdx]) {
+                  e.preventDefault();
+                  const chosen = filteredSuggestions[activeIdx];
+                  setValue(chosen);
+                  onChange?.(chosen);
+                  setActiveIdx(-1);
+                  setFocus(false);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setFocus(false);
+                  return;
+                }
+              }
               if (email && e.key === 'Enter' && value) setChecked(true);
             }}
             onInvalid={(e) => {
@@ -477,6 +520,29 @@ export default function LabelInput(props: LabelInputProps) {
               }}
             >
               Enter a valid email
+            </div>
+          )}
+
+          {focus && !disabled && filteredSuggestions.length > 0 && (
+            <div className="lbi-dropdown" role="listbox" aria-label={`${shownLabel} suggestions`}>
+              {filteredSuggestions.map((item, idx) => (
+                <button
+                  key={item}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeIdx}
+                  className={`lbi-dropdown-item ${idx === activeIdx ? 'active' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setValue(item);
+                    onChange?.(item);
+                    setActiveIdx(-1);
+                    setFocus(false);
+                  }}
+                >
+                  {item}
+                </button>
+              ))}
             </div>
           )}
         </div>

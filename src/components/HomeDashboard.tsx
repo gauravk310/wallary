@@ -354,6 +354,34 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
       .sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
   }, [files, selectedCategory, selectedSubCategory]);
 
+  const existingCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const file of files) {
+      const cat = file.category.trim();
+      if (cat) set.add(cat);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [files]);
+
+  const existingSubCategories = useMemo(() => {
+    const catFilter = categoryInput.trim().toLowerCase();
+    const set = new Set<string>();
+    for (const file of files) {
+      const sub = file.subCategory.trim();
+      if (!sub) continue;
+      if (!catFilter || file.category.trim().toLowerCase() === catFilter) {
+        set.add(sub);
+      }
+    }
+    if (set.size === 0 && catFilter) {
+      for (const file of files) {
+        const sub = file.subCategory.trim();
+        if (sub) set.add(sub);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [files, categoryInput]);
+
   // Keep selection valid if files are deleted
   useEffect(() => {
     if (selectedCategory && !files.some((f) => (f.category.trim() || 'Uncategorized') === selectedCategory)) {
@@ -1412,6 +1440,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                   textLabel="Category"
                   value={categoryInput}
                   onChange={setCategoryInput}
+                  suggestions={existingCategories}
                   disabled={isUploading}
                   required
                 />
@@ -1422,6 +1451,7 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                   textLabel="Sub-Category"
                   value={subCategoryInput}
                   onChange={setSubCategoryInput}
+                  suggestions={existingSubCategories}
                   disabled={isUploading}
                   required
                 />
@@ -1470,7 +1500,14 @@ export default function HomeDashboard({ user }: HomeDashboardProps) {
                 <button
                   type="submit"
                   className="w-save-blue-btn"
-                  disabled={isUploading || !driveStatus.connected}
+                  disabled={
+                    isUploading ||
+                    !driveStatus.connected ||
+                    !fileNameInput.trim() ||
+                    !categoryInput.trim() ||
+                    !subCategoryInput.trim() ||
+                    !selectedFile
+                  }
                 >
                   {isUploading ? (
                     <>
